@@ -5,7 +5,8 @@ namespace OtaTool.Core.Models;
 /// <summary>独立项目清单，绑定实际文件哈希；MCU 版本以 APP 内嵌信息头为准。</summary>
 public sealed record IpmPackageMetadata(
     OtaMode Mode, DeviceType DeviceType, PackageKind PackageKind,
-    byte Version, uint LinkAddress, long Length, string Md5, string Sha256)
+    ushort Version, uint LinkAddress, long Length, string Md5, string Sha256,
+    bool UsesMcuVersion16 = false)
 {
     public const uint FirmwareAddress = 0x08000000;
     public const uint AppAddress = 0x08008000;
@@ -22,32 +23,38 @@ public sealed record IpmPackageMetadata(
     }
 
     public static async Task<IpmPackageMetadata> CreateAsync(string path, DeviceType target,
-        PackageKind kind, byte version, uint linkAddress = 0, CancellationToken cancellationToken = default)
+        PackageKind kind, ushort version, uint linkAddress = 0, CancellationToken cancellationToken = default)
     {
-        ValidateIdentity(target, kind, version);
-        if (target == DeviceType.Mcu) ValidateMcuImage(path, version, linkAddress);
+        var mcu = target == DeviceType.Mcu ? ValidateMcuImage(path, version, linkAddress) : null;
+        var usesMcuVersion16 = mcu?.UsesVersion16 == true;
+        ValidateIdentity(target, kind, version, usesMcuVersion16);
         var hash = await PatchMetadata.FromFileAsync(path, cancellationToken);
         var metadata = new IpmPackageMetadata(OtaMode.IPM, target, kind, version, linkAddress,
-            hash.Length, hash.Md5, hash.Sha256);
+            hash.Length, hash.Md5, hash.Sha256, usesMcuVersion16);
         await File.WriteAllTextAsync(SidecarPath(path), JsonSerializer.Serialize(metadata,
             new JsonSerializerOptions { WriteIndented = true }), cancellationToken);
         return metadata;
     }
 
-    public static IpmPackageMetadata Validate(string path, DeviceType target, PackageKind kind, byte version)
+    public static IpmPackageMetadata Validate(string path, DeviceType target, PackageKind kind, ushort version)
     {
         var metadata = Read(path) ?? throw new InvalidDataException("缺少 IPM 项目包清单，请在 IPM 模式重新导入并核对项目归属。");
-        ValidateIdentity(target, kind, version);
+        ValidateIdentity(target, kind, version, metadata.UsesMcuVersion16);
         if (metadata.Mode != OtaMode.IPM || metadata.DeviceType != target || metadata.PackageKind != kind || metadata.Version != version)
             throw new InvalidDataException("IPM 包项目、目标、类型或目标版本与任务不一致。");
         ValidateContent(path, metadata);
-        if (target == DeviceType.Mcu) ValidateMcuImage(path, version, metadata.LinkAddress);
+        if (target == DeviceType.Mcu &&
+            ValidateMcuImage(path, version, metadata.LinkAddress).UsesVersion16 != metadata.UsesMcuVersion16)
+            throw new InvalidDataException("MCU 包的版本格式与导入记录不一致。");
         return metadata;
     }
 
-    private static void ValidateIdentity(DeviceType target, PackageKind kind, byte version)
+    private static void ValidateIdentity(DeviceType target, PackageKind kind, ushort version, bool usesMcuVersion16)
     {
-        if (version is < 1 or > 254) throw new InvalidDataException("软件版本必须是 1～254 的整数。");
+        if (usesMcuVersion16 && target != DeviceType.Mcu)
+            throw new InvalidDataException("只有新版 MCU 完整包使用 16 位版本。");
+        if (!usesMcuVersion16 && version is < 1 or > 254)
+            throw new InvalidDataException("软件版本必须是 1～254 的整数。");
         if (target is not (DeviceType.Gateway or DeviceType.Sync or DeviceType.Mcu))
             throw new InvalidDataException("IPM 包目标不受支持。");
         if (kind != (target == DeviceType.Sync ? PackageKind.Patch : PackageKind.FullImage))
@@ -65,11 +72,13 @@ public sealed record IpmPackageMetadata(
             throw new InvalidDataException("IPM 包内容与导入清单不一致，请重新导入。");
     }
 
-    private static void ValidateMcuImage(string path, byte version, uint linkAddress)
+    private static McuAppImage ValidateMcuImage(string path, ushort version, uint linkAddress)
     {
         if (linkAddress != FirmwareAddress) throw new InvalidDataException("MCU 完整固件装载地址必须为 0x08000000。");
-        if (McuAppImageReader.Read(path).Version != version)
+        var image = McuAppImageReader.Read(path);
+        if (image.Version != version)
             throw new InvalidDataException("MCU 内嵌软件版本与包清单或任务目标版本不一致。");
+        return image;
     }
 
     public static void ValidateMcuVectors(string path, uint linkAddress)

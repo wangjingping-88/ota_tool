@@ -7,21 +7,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\..\assets\native\bsdiff_cmd.exe" LogicalName="OtaTool.Tools.bsdiff_cmd.exe" />
+    <EmbeddedResource Include="..\..\assets\native\partition_patch_verify.exe" LogicalName="OtaTool.Tools.partition_patch_verify.exe" />
+    <EmbeddedResource Include="..\..\scripts\analyze_ota_logs.py" LogicalName="OtaTool.Tools.analyze_ota_logs.py" />
+    <EmbeddedResource Include="..\..\native\patch_verify\THIRD_PARTY_NOTICES.md" LogicalName="OtaTool.Tools.partition_patch_verify.md" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.10" />
     <PackageReference Include="MQTTnet" Version="4.3.7.1207" />
     <PackageReference Include="SSH.NET" Version="2026.0.0" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <Content Include="..\..\assets\native\bsdiff_cmd.exe" Link="bsdiff_cmd.exe">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </Content>
-    <Content Include="..\..\assets\native\partition_patch_verify.exe" Link="partition_patch_verify.exe">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </Content>
   </ItemGroup>
 
 </Project>

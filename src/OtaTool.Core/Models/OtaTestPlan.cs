@@ -1,4 +1,6 @@
+using System.Text.Json.Serialization;
 using OtaTool.Core.Execution;
+using OtaTool.Core.Protocols;
 
 namespace OtaTool.Core.Models;
 
@@ -72,6 +74,7 @@ public sealed record OtaTestPlanPatchReference
 
     /// <summary>Gateway 或 MCU 完整镜像内嵌的目标版本；预检仍校验实际镜像。</summary>
     public byte? FullImageTargetVersion { get; init; }
+    public ushort? McuVersion16 { get; init; }
     public PackageKind PackageKind { get; init; }
     public DeviceType? PackageTarget { get; init; }
 }
@@ -99,6 +102,23 @@ public sealed record OtaTestPlanItemTemplate
     public OtaTestPlanPatchReference ForwardPatch { get; init; } = new();
 
     public OtaTestPlanPatchReference? ReversePatch { get; init; }
+
+    [JsonIgnore]
+    public bool UsesMcuVersion16 => ForwardPatch.McuVersion16.HasValue || ReversePatch?.McuVersion16 is not null;
+
+    [JsonIgnore]
+    public bool UsesIpmFullImage => Mode == OtaMode.IPM && ForwardPatch.PackageKind == PackageKind.FullImage &&
+        DeviceType is DeviceType.Mcu or DeviceType.Gateway;
+
+    [JsonIgnore]
+    public string OldVersionDisplay => UsesMcuVersion16
+        ? string.IsNullOrWhiteSpace(OldVersion) ? "未知" : OldVersion
+        : ProtocolVersionFormatter.FormatRaw(OldVersion);
+
+    [JsonIgnore]
+    public string NewVersionDisplay => UsesMcuVersion16
+        ? NewVersion
+        : ProtocolVersionFormatter.FormatRaw(NewVersion);
 
     public OtaTestPlanTargetRule TargetRule { get; init; } = new();
 

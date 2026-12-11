@@ -75,6 +75,24 @@ public sealed class UpdateService : IUpdateService, IDisposable
                 }
 
                 var version = latestVersion.ToString();
+                var executableName = $"OtaTool-v{version}-win-x64.exe";
+                var executables = latest.Assets
+                    .Where(asset => string.Equals(asset.Name, executableName, StringComparison.Ordinal))
+                    .ToArray();
+                if (executables.Length > 0)
+                {
+                    if (executables.Length != 1 ||
+                        !TryCreateAsset(executables[0], out var executable) ||
+                        !Uri.TryCreate(latest.HtmlUrl, UriKind.Absolute, out var executableReleasePage))
+                    {
+                        return RecordFailure(state, now, "新版 EXE 资源重复或摘要无效。");
+                    }
+                    var exeRelease = new UpdateReleaseInfo(latestVersion, latest.TagName,
+                        latest.Body ?? "本次发布未提供更新说明。", latest.PublishedAt,
+                        executableReleasePage, executable!, null);
+                    RecordSuccessfulCheck(state, now);
+                    return UpdateCheckResult.Available(_currentVersion, exeRelease);
+                }
                 var packageName = $"OtaTool-v{version}-win-x64-portable.zip";
                 var checksumName = $"{packageName}.sha256.txt";
                 var packages = latest.Assets
@@ -178,6 +196,10 @@ public sealed class UpdateService : IUpdateService, IDisposable
         IProgress<UpdateDownloadProgress>? progress,
         CancellationToken cancellationToken = default)
     {
+        if (release.IsSingleExecutable || release.ChecksumAsset is not { } checksumAsset)
+        {
+            throw new InvalidOperationException("请从发布页下载新版 EXE，关闭旧程序后手动替换。");
+        }
         if (!CanInstallInPlace(_applicationDirectory, out var reason))
         {
             throw new InvalidOperationException(reason);
@@ -190,7 +212,7 @@ public sealed class UpdateService : IUpdateService, IDisposable
         var downloadDirectory = Path.Combine(_updateRoot, "downloads", versionName);
         Directory.CreateDirectory(downloadDirectory);
         var packagePath = Path.Combine(downloadDirectory, release.PackageAsset.Name);
-        var checksumPath = Path.Combine(downloadDirectory, release.ChecksumAsset.Name);
+        var checksumPath = Path.Combine(downloadDirectory, checksumAsset.Name);
         var token = Guid.NewGuid().ToString("N");
         var stagingDirectory = Path.Combine(targetParent, $"{UpdatePaths.StagePrefix}{token}");
         var backupDirectory = Path.Combine(targetParent, $"{UpdatePaths.BackupPrefix}{token}");
@@ -200,13 +222,13 @@ public sealed class UpdateService : IUpdateService, IDisposable
         try
         {
             await DownloadFileAsync(
-                release.ChecksumAsset,
+                checksumAsset,
                 checksumPath,
                 "下载校验文件",
                 progress,
                 cancellationToken).ConfigureAwait(false);
             await ValidateDownloadedAssetAsync(
-                release.ChecksumAsset,
+                checksumAsset,
                 checksumPath,
                 cancellationToken).ConfigureAwait(false);
             var checksumText = await File.ReadAllTextAsync(checksumPath, cancellationToken).ConfigureAwait(false);

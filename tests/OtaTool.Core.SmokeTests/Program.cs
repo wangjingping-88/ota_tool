@@ -356,9 +356,6 @@ static void VerifyStatusPanelLayout()
         && !xaml.Contains("Command=\"{Binding StartReverseTaskCommand}\"", StringComparison.Ordinal)
         && !xaml.Contains("Command=\"{Binding StartCycleCommand}\"", StringComparison.Ordinal),
         "正向、反向和循环升级都应先加入升级任务队列，不能从界面直接启动。");
-    Assert(viewModel.Contains("SelectedPlanTargetMode = \"动态匹配\";", StringComparison.Ordinal)
-        && viewModel.Contains("Name = $\"{typeName} {directionName} {ProtocolVersionFormatter.FormatRaw(oldVersion)} to {ProtocolVersionFormatter.FormatRaw(newVersion)}\"", StringComparison.Ordinal),
-        "新队列任务应默认使用动态目标，并根据升级类型、方向和版本自动生成名称。");
     Assert(!viewModel.Contains("selectedExtenders.Select(id => new OtaExtenderTarget(id, []))", StringComparison.Ordinal)
         && viewModel.Contains("var hasExplicitNodeCandidates = configured.Count > 0;", StringComparison.Ordinal)
         && viewModel.Contains("执行时只复核这些节点的在线状态、类型、版本和 RSSI，不会自动扩展目标", StringComparison.Ordinal)

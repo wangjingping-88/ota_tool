@@ -21,7 +21,10 @@ public sealed record UpdateReleaseInfo(
     DateTimeOffset? PublishedAt,
     Uri ReleasePageUri,
     UpdateAsset PackageAsset,
-    UpdateAsset ChecksumAsset);
+    UpdateAsset? ChecksumAsset)
+{
+    public bool IsSingleExecutable => PackageAsset.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+}
 
 public sealed record UpdateCheckResult(
     UpdateCheckStatus Status,

@@ -37,6 +37,26 @@ static class McuImageFixture
         return bytes;
     }
 
+    public static byte[] Version16Package(ushort version)
+    {
+        var image = new byte[0x4200];
+        image.AsSpan(0x200, 0x3E00).Fill(0xFF);
+        Put(image, 0x20, 0xFFFFFFFE);
+        WriteSegment(image.AsSpan(0, 0x200), "IPMU"u8, 0x0100, 0x08000101);
+        WriteSegment(image.AsSpan(0x4000), "IPMA"u8, version, 0x08004101);
+        return image;
+    }
+
+    private static void WriteSegment(Span<byte> segment, ReadOnlySpan<byte> magic, ushort version, uint reset)
+    {
+        BinaryPrimitives.WriteUInt32LittleEndian(segment, 0x20008000);
+        BinaryPrimitives.WriteUInt32LittleEndian(segment[4..], reset);
+        magic.CopyTo(segment[0x10..]);
+        BinaryPrimitives.WriteUInt32LittleEndian(segment[0x14..], version);
+        BinaryPrimitives.WriteInt32LittleEndian(segment[0x18..], segment.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(segment[0x1C..], Crc(segment));
+    }
+
     public static void Put(byte[] bytes, int offset, uint value) => BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(offset), value);
     public static void Seal(byte[] bytes)
     {

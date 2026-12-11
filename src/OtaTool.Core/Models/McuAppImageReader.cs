@@ -3,28 +3,53 @@ using System.Text;
 
 namespace OtaTool.Core.Models;
 
-public sealed record McuAppImage(byte Version, string DeviceId, ushort HardwareRevision,
-    uint LinkAddress, uint ImageCrc32, uint PackageCrc32, byte[] AppBytes);
+public sealed record McuAppImage(ushort Version, string? DeviceId, ushort? HardwareRevision,
+    uint LinkAddress, uint ImageCrc32, uint PackageCrc32, byte[] AppBytes, bool UsesVersion16 = false)
+{
+    public static string FormatVersion16(ushort version) => $"v{version >> 12}.{(version >> 8) & 0xF}.{version & 0xFF}";
 
-/// <summary>读取含 UBoot 的完整固件；版本来自偏移 0x8000 的 APP 信息，OTA 原样下发整包。</summary>
+    public static bool TryGetGatewayVersion(string? version, out byte value)
+    {
+        value = 0;
+        var parts = version?.Trim().TrimStart('v').Split('.');
+        return parts is ["0", "0", var revision] &&
+            byte.TryParse(revision, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out value) &&
+            value is >= 1 and <= 254;
+    }
+}
+
+/// <summary>读取并校验含 UBoot 的 IPM MCU 完整固件。</summary>
 public static class McuAppImageReader
 {
     public const int UbootSize = 0x8000;
     public const int HeaderSize = 64;
     public const int VectorOffset = 0x200;
     public const string DeviceId = "IPM_GD32L233";
+    private const int Version16AppOffset = 0x4000;
+    private const int SegmentHeaderOffset = 0x10;
+    private const int SegmentCrcOffset = 0x1C;
+    private const int SegmentMinSize = 0x100;
+    internal const int Version16ProbeLength = Version16AppOffset + SegmentHeaderOffset + 4;
+
+    internal static bool HasVersion16Marker(ReadOnlySpan<byte> image) =>
+        (image.Length >= SegmentHeaderOffset + 4 &&
+         (image[SegmentHeaderOffset..].StartsWith("IPMU"u8) || image[SegmentHeaderOffset..].StartsWith("IPMA"u8))) ||
+        (image.Length >= Version16ProbeLength && image[(Version16AppOffset + SegmentHeaderOffset)..].StartsWith("IPMA"u8));
 
     public static McuAppImage Read(string path)
     {
         if (!Path.GetExtension(path).Equals(".bin", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("MCU 仅接受 .bin 镜像。");
-        if (new FileInfo(path).Length is < 0xA000 or > PatchCapacityPolicy.McuImageLimit)
-            throw new InvalidDataException("MCU 完整固件长度必须为 40960～262144 字节。");
+        if (new FileInfo(path).Length > PatchCapacityPolicy.McuImageLimit)
+            throw new InvalidDataException("MCU 完整固件不能超过 256 KiB。");
         return Parse(File.ReadAllBytes(path));
     }
 
     public static McuAppImage Parse(ReadOnlySpan<byte> source)
     {
+        if (HasVersion16Marker(source)) return ParseVersion16Image(source);
+
         if (source.Length is < 0xA000 or > (int)PatchCapacityPolicy.McuImageLimit)
             throw new InvalidDataException("MCU 完整固件长度必须为 40960～262144 字节。");
         var identity = IpmImageIdentity.Parse(source);
@@ -67,24 +92,56 @@ public static class McuAppImageReader
             crc, Crc32(source), app.ToArray());
     }
 
-    private static void ValidateVectors(ReadOnlySpan<byte> image, uint address, int vectorOffset, int length)
+    private static McuAppImage ParseVersion16Image(ReadOnlySpan<byte> source)
+    {
+        if (source.Length is < Version16AppOffset + SegmentMinSize or > (int)PatchCapacityPolicy.McuImageLimit ||
+            !source[SegmentHeaderOffset..].StartsWith("IPMU"u8))
+            throw new InvalidDataException("请导入含 UBoot 和 APP 的 MCU 完整包 mcu.bin。");
+
+        var boot = source[..Version16AppOffset];
+        var app = source[Version16AppOffset..];
+        var bootLength = ValidateSegment(boot, "IPMU"u8, "UBoot", IpmPackageMetadata.FirmwareAddress);
+        var appLength = ValidateSegment(app, "IPMA"u8, "APP", IpmPackageMetadata.FirmwareAddress + Version16AppOffset);
+        if (appLength != app.Length || boot[bootLength..].IndexOfAnyExcept((byte)0xFF) >= 0)
+            throw new InvalidDataException("MCU 完整包的 APP 长度或 UBoot 填充区与镜像格式不一致。");
+        if (U32(boot, 0x20) != 0xFFFFFFFE)
+            throw new InvalidDataException("MCU 完整包的引导搬运状态必须为待安装（0xFFFFFFFE）。");
+
+        return new McuAppImage((ushort)U32(app, 0x14), null, null, IpmPackageMetadata.FirmwareAddress,
+            U32(app, SegmentCrcOffset), Crc32(source), app.ToArray(), UsesVersion16: true);
+    }
+
+    private static int ValidateSegment(ReadOnlySpan<byte> segment, ReadOnlySpan<byte> magic, string name, uint address)
+    {
+        if (!segment[SegmentHeaderOffset..].StartsWith(magic))
+            throw new InvalidDataException($"MCU {name} 段缺少镜像信息头。");
+        var length = U32(segment, 0x18);
+        if (length < SegmentMinSize || length > segment.Length || U32(segment, 0x14) > ushort.MaxValue)
+            throw new InvalidDataException($"MCU {name} 段的声明长度或 16 位版本无效。");
+        if (Crc32(segment[..(int)length], zeroSegmentCrc: true) != U32(segment, SegmentCrcOffset))
+            throw new InvalidDataException($"MCU {name} 段 CRC32 校验失败。");
+        ValidateVectors(segment, address, 0, (int)length, SegmentMinSize);
+        return (int)length;
+    }
+
+    private static void ValidateVectors(ReadOnlySpan<byte> image, uint address, int vectorOffset, int length, int entryMinOffset = 0)
     {
         var stack = U32(image, vectorOffset);
         var reset = U32(image, vectorOffset + 4);
         if (stack <= 0x20000000 || stack > 0x20008000 || (stack & 7) != 0 || (reset & 1) == 0 ||
-            (reset & ~1U) < address + vectorOffset || (reset & ~1U) >= address + length)
+            (reset & ~1U) < address + vectorOffset + entryMinOffset || (reset & ~1U) >= address + length)
             throw new InvalidDataException("MCU 镜像向量无效，请核对 SRAM 栈地址、Thumb 入口与链接范围。");
     }
 
     private static ushort U16(ReadOnlySpan<byte> bytes, int offset) => BinaryPrimitives.ReadUInt16LittleEndian(bytes[offset..]);
     private static uint U32(ReadOnlySpan<byte> bytes, int offset) => BinaryPrimitives.ReadUInt32LittleEndian(bytes[offset..]);
 
-    private static uint Crc32(ReadOnlySpan<byte> bytes)
+    private static uint Crc32(ReadOnlySpan<byte> bytes, bool zeroSegmentCrc = false)
     {
         uint crc = 0xFFFFFFFF;
-        foreach (var value in bytes)
+        for (var i = 0; i < bytes.Length; i++)
         {
-            crc ^= value;
+            crc ^= zeroSegmentCrc && i is >= SegmentCrcOffset and < SegmentCrcOffset + 4 ? 0U : bytes[i];
             for (var bit = 0; bit < 8; bit++)
                 crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0 : 0xEDB88320U);
         }

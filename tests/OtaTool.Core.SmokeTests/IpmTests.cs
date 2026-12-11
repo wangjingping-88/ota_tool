@@ -19,6 +19,7 @@ static class IpmTests
             "枚举必须追加，旧值不可改变。");
         var profile = new IpmProtocolProfile();
         await CheckFirmwareIdentitiesAsync(root);
+        await CheckVersion16McuAsync(root);
         await IpmMcuProgressTimeoutTests.RunAsync(root);
         Check(!profile.SupportsStartAck && profile.SupportsGatewayStatusPolling &&
             profile.SupportedDeviceTypes.SetEquals([DeviceType.Gateway, DeviceType.Sync, DeviceType.Mcu]), "协议能力错误。");
@@ -256,6 +257,43 @@ static class IpmTests
         Check(settings.ActiveMode == "IPM" && settings.ModeWorkspaces["IPM"].TargetIdList == "10001" &&
             settings.ModeWorkspaces["EcoLink"].OldVersion == "8", "模式持久化不独立。");
         Console.WriteLine("IPM 完整镜像、协议约束、受理重试、状态隔离与工作区测试通过。");
+    }
+
+    private static async Task CheckVersion16McuAsync(string root)
+    {
+        var path = Path.Combine(root, "renamed-mcu.bin");
+        var bytes = McuImageFixture.Version16Package(0x1203);
+        await File.WriteAllBytesAsync(path, bytes);
+        var identity = await FirmwareIdentityReader.ReadAsync(path, mode: OtaMode.IPM);
+        Check(identity.DeviceType == FirmwareDeviceType.Mcu && identity.McuVersion16 == 0x1203 &&
+            identity.Version is null && identity.VersionText == "v1.2.3", "新版 MCU 的完整版本未正确识别。");
+        try { await FirmwareIdentityReader.ReadAsync(path, mode: OtaMode.EcoLink); throw new Exception("新版 MCU 被其他模式识别。"); }
+        catch (InvalidDataException) { }
+        var metadata = await IpmPackageMetadata.CreateAsync(path, DeviceType.Mcu, PackageKind.FullImage,
+            0x1203, IpmPackageMetadata.FirmwareAddress);
+        Check(metadata.UsesMcuVersion16 && IpmPackageMetadata.ValidateForCatalog(path) == metadata,
+            "新版 MCU 的导入记录未保留版本格式。");
+        Check(!McuAppImage.TryGetGatewayVersion("1.2.3", out _) &&
+            McuAppImage.TryGetGatewayVersion("0.0.1", out var gatewayVersion) && gatewayVersion == 1,
+            "新版 MCU 版本转换不能截断高位。");
+
+        foreach (var offset in new[] { 0x1C, 0x401C, 0x4018, 0x4060 })
+        {
+            var corrupt = bytes.ToArray();
+            corrupt[offset] ^= 1;
+            try { McuAppImageReader.Parse(corrupt); throw new Exception($"新版 MCU 损坏偏移 {offset:X} 未拒绝。"); }
+            catch (InvalidDataException) { }
+        }
+        try { McuAppImageReader.Parse(bytes.AsSpan(0x4000)); throw new Exception("新版仅 APP 文件不应进入全包流程。"); }
+        catch (InvalidDataException) { }
+
+        var localPackage = Environment.GetEnvironmentVariable("IPM_MCU_VERSION16_BIN");
+        if (!string.IsNullOrWhiteSpace(localPackage))
+        {
+            var actual = await FirmwareIdentityReader.ReadAsync(localPackage, mode: OtaMode.IPM);
+            Check(actual.DeviceType == FirmwareDeviceType.Mcu && actual.VersionText == "v0.0.1",
+                "固件打包脚本产出的新版 MCU 未正确识别。");
+        }
     }
 
     private static async Task CheckFirmwareIdentitiesAsync(string root)

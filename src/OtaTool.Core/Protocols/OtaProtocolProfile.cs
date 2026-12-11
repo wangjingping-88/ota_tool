@@ -217,8 +217,11 @@ public static class OtaTaskValidator
         {
             try
             {
-                var package = IpmPackageMetadata.Validate(task.PatchPath, task.DeviceType, task.PackageKind, newVersion);
-                if (task.PackageMetadata is null ||
+                var package = task.PackageKind == PackageKind.FullImage
+                    ? IpmPackageMetadata.ValidateForCatalog(task.PatchPath)
+                    : IpmPackageMetadata.Validate(task.PatchPath, task.DeviceType, task.PackageKind, newVersion);
+                if (package.DeviceType != task.DeviceType || package.PackageKind != task.PackageKind ||
+                    task.PackageMetadata is null ||
                     !task.PackageMetadata.Sha256.Equals(package.Sha256, StringComparison.OrdinalIgnoreCase))
                     return OtaTaskValidationResult.Failure("任务包记录与当前导入文件不一致。");
                 if (!package.Md5.Equals(task.PatchMd5, StringComparison.OrdinalIgnoreCase) ||

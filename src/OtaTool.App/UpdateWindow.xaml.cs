@@ -23,7 +23,9 @@ public partial class UpdateWindow : Window, INotifyPropertyChanged
     {
         _mainViewModel = mainViewModel;
         _release = release;
-        _status = mainViewModel.CanPrepareForApplicationUpdate(out var installReason)
+        _status = release.IsSingleExecutable
+            ? "新版以单个 EXE 发布，请下载后关闭旧程序，再运行新版。"
+            : mainViewModel.CanPrepareForApplicationUpdate(out var installReason)
             ? $"准备下载 {release.PackageAsset.Name}（{FormatBytes(release.PackageAsset.Size)}）。"
             : installReason;
         InitializeComponent();
@@ -49,9 +51,10 @@ public partial class UpdateWindow : Window, INotifyPropertyChanged
 
     public bool IsIdle => !_isWorking;
 
-    public bool CanInstall => !_isWorking && _mainViewModel.CanPrepareForApplicationUpdate(out _);
+    public bool CanInstall => !_isWorking &&
+        (_release.IsSingleExecutable || _mainViewModel.CanPrepareForApplicationUpdate(out _));
 
-    public string InstallButtonText => _isWorking ? "正在准备…" : "下载并安装";
+    public string InstallButtonText => _release.IsSingleExecutable ? "下载新版 EXE" : _isWorking ? "正在准备…" : "下载并安装";
 
     public Visibility ProgressVisibility => _isWorking ? Visibility.Visible : Visibility.Collapsed;
 
@@ -79,6 +82,11 @@ public partial class UpdateWindow : Window, INotifyPropertyChanged
 
     private async void OnInstallClick(object sender, RoutedEventArgs eventArgs)
     {
+        if (_release.IsSingleExecutable)
+        {
+            OnOpenReleaseClick(sender, eventArgs);
+            return;
+        }
         if (!_mainViewModel.CanPrepareForApplicationUpdate(out var reason))
         {
             Status = reason;

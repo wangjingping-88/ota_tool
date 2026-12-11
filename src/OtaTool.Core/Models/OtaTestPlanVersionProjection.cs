@@ -25,12 +25,17 @@ public static class OtaTestPlanVersionProjection
         var value = item.ExecutionKind == OtaTestPlanExecutionKind.Cycle
             ? item.OldVersion
             : item.NewVersion;
-        if (!byte.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var version))
+        if (!TryParseGatewayVersion(item, value, out var version))
         {
             throw new InvalidOperationException($"任务“{item.Name}”的结束版本无效。");
         }
         return version;
     }
+
+    public static bool TryParseGatewayVersion(OtaTestPlanItemTemplate item, string value, out byte version) =>
+        item.UsesMcuVersion16
+            ? McuAppImage.TryGetGatewayVersion(value, out version)
+            : byte.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out version);
 
     public static string BuildTargetScopeKey(OtaTestPlanItemTemplate item)
     {

@@ -51,7 +51,7 @@ jobs:
           dotnet run --project tests/OtaTool.App.SmokeTests/OtaTool.App.SmokeTests.csproj -c Release --no-build
           dotnet run --project tests/OtaTool.Update.Tests/OtaTool.Update.Tests.csproj -c Release --no-build
 
-      - name: 发布便携目录
+      - name: 生成 Windows x64 单文件
         shell: pwsh
         run: |
           .\scripts\Publish-WinX64.ps1 `
@@ -59,26 +59,16 @@ jobs:
             -Version '${{ steps.version.outputs.version }}' `
             -SourceRevisionId '${{ github.sha }}'
 
-      - name: 生成 ZIP 与 SHA-256
-        shell: pwsh
-        run: |
-          $package = "OtaTool-${{ steps.version.outputs.tag }}-win-x64-portable.zip"
-          $packagePath = Join-Path $PWD "artifacts\$package"
-          Compress-Archive -Path '.\artifacts\publish\*' -DestinationPath $packagePath -CompressionLevel Optimal
-          $hash = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash.ToLowerInvariant()
-          Set-Content -LiteralPath "$packagePath.sha256.txt" -Value "$hash  $package" -NoNewline
-
-      - name: 创建草稿、上传并发布 Release
+      - name: 上传并发布单文件 Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = '${{ steps.version.outputs.tag }}'
-          $package = "OtaTool-$tag-win-x64-portable.zip"
+          $package = "OtaTool-$tag-win-x64.exe"
           $releaseArguments = @(
             'release', 'create', $tag,
-            ".\artifacts\$package",
-            ".\artifacts\$package.sha256.txt",
+            ".\artifacts\publish\$package",
             '--draft', '--title', $tag
           )
           $notesFile = ".\docs\releases\$tag.md"
@@ -90,7 +80,7 @@ jobs:
           gh @releaseArguments
           gh release view $tag --json assets | ConvertFrom-Json | ForEach-Object {
             $names = @($_.assets.name)
-            if ($names -notcontains $package -or $names -notcontains "$package.sha256.txt") {
+            if ($names.Count -ne 1 -or $names[0] -ne $package) {
               throw 'Release 资产上传不完整。'
             }
           }

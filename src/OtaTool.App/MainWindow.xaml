@@ -434,7 +434,8 @@
                                 <StackPanel Margin="0,0,10,0"><TextBlock Style="{StaticResource FieldLabel}" Text="升级类型" /><ComboBox ItemsSource="{Binding TaskTypes}" SelectedItem="{Binding SelectedTaskType}" Margin="0,6,0,0" /></StackPanel>
                                 <StackPanel Grid.Column="1" Margin="0,0,10,0">
                                     <TextBlock Style="{StaticResource FieldLabel}" Text="旧版本" />
-                                    <Border Margin="0,6,0,0" Style="{StaticResource ReadOnlyValue}" ToolTip="由所选 Patch 自动识别"><TextBlock VerticalAlignment="Center" Text="{Binding OldVersionDisplay, Mode=OneWay}" /></Border>
+                                    <Border Margin="0,6,0,0" Style="{StaticResource ReadOnlyValue}" ToolTip="由所选 Patch 自动识别" Visibility="{Binding ReadOnlyOldVersionVisibility}"><TextBlock VerticalAlignment="Center" Text="{Binding OldVersionDisplay, Mode=OneWay}" /></Border>
+                                    <TextBox Margin="0,6,0,0" Visibility="{Binding McuOldVersionInputVisibility}" Text="{Binding OldVersion, UpdateSourceTrigger=PropertyChanged}" ToolTip="填写目标 MCU 当前运行的版本，例如 0.0.2" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
                                     <TextBlock Style="{StaticResource FieldLabel}" Text="新版本" />
@@ -698,8 +699,11 @@
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
                                     <TextBlock Margin="0,8,0,0" HorizontalAlignment="Center" Foreground="{StaticResource MutedInkBrush}" Text="队列为空：请使用上方按钮加入任务" Visibility="{Binding TestPlanEmptyVisibility}" />
+                                    <TextBlock Margin="0,8,0,0" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                               Text="{Binding TestPlanStartBlockReason}" TextWrapping="Wrap"
+                                               Visibility="{Binding TestPlanStartBlockVisibility}" />
                                     <WrapPanel Margin="0,10,0,0">
-                                        <Button Margin="0,0,8,6" Style="{StaticResource PrimaryButton}" Content="开始执行队列" Command="{Binding StartTestPlanCommand}" IsEnabled="{Binding CanRunTestPlan}" ToolTip="开始后自动完成整队列预检，再按顺序执行任务" />
+                                        <Button Margin="0,0,8,6" Style="{StaticResource PrimaryButton}" Content="开始执行队列" Command="{Binding StartTestPlanCommand}" IsEnabled="{Binding CanRunTestPlan}" ToolTip="{Binding TestPlanStartToolTip}" ToolTipService.ShowOnDisabled="True" />
                                         <Button Margin="0,0,0,6" Style="{StaticResource QuietButton}" Content="清空" Command="{Binding ClearTestPlanCommand}" IsEnabled="{Binding CanModifyTestPlan}" />
                                     </WrapPanel>
                                 </StackPanel>

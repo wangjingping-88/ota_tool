@@ -8,9 +8,6 @@ namespace OtaTool.Core.Diff;
 /// </summary>
 public sealed class NativeBsdiffEngine : IDiffEngine
 {
-    private const string GeneratorExecutableName = "bsdiff_cmd.exe";
-    private const string VerifierExecutableName = "partition_patch_verify.exe";
-
     public DiffEngineInfo GetInfo() => new(
         "partition-bsdiff-lzzip",
         "1.1.0-native-verify",
@@ -141,9 +138,9 @@ public sealed class NativeBsdiffEngine : IDiffEngine
         }
     }
 
-    private static string GeneratorExecutablePath => Path.Combine(AppContext.BaseDirectory, GeneratorExecutableName);
+    private static string GeneratorExecutablePath => BundledToolFiles.PatchGenerator;
 
-    private static string VerifierExecutablePath => Path.Combine(AppContext.BaseDirectory, VerifierExecutableName);
+    private static string VerifierExecutablePath => BundledToolFiles.PatchVerifier;
 
     private static bool IsAvailable => File.Exists(GeneratorExecutablePath) && File.Exists(VerifierExecutablePath);
 

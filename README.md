@@ -30,7 +30,11 @@ dotnet run --project .\tests\OtaTool.Update.Tests\OtaTool.Update.Tests.csproj -c
 .\scripts\Publish-WinX64.ps1
 ```
 
-默认输出到仓库根目录的 `publish/win-x64`。
+默认输出到仓库根目录的 `publish/win-x64`。Windows x64 预览与正式 Release 都只分发一个 `OtaTool-v<版本>-win-x64.exe`。差分工具、还原验证器与日志脚本已内置。
+
+接收方需要安装 x64 的 [.NET 8 Desktop Runtime 和 ASP.NET Core Runtime](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)，后者供本地 HTTP Range 服务使用。缺少运行时时，双击 EXE 会显示 .NET 下载提示。安装后重新打开 EXE 即可。
+
+从单文件版本开始，应用可检查新版本并打开 Release 下载页。关闭旧程序后运行下载的新 EXE。现有 ZIP 发布版本保留原有更新流程。
 
 ## 迁移状态
 

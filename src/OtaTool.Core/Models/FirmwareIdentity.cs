@@ -106,7 +106,8 @@ public sealed record FirmwareIdentity(
     string Sha256,
     OtaMode Mode = OtaMode.EcoLink,
     byte? ImageDeviceTypeCode = null,
-    string? DeviceId = null)
+    string? DeviceId = null,
+    ushort? McuVersion16 = null)
 {
     public byte DeviceTypeCode => (byte)DeviceType;
 
@@ -140,7 +141,9 @@ public sealed record FirmwareIdentity(
         _ => $"未知类型（{DeviceTypeCode}）",
     };
 
-    public string VersionText => Version.HasValue
+    public string VersionText => McuVersion16 is { } version16
+        ? McuAppImage.FormatVersion16(version16)
+        : Version.HasValue
         ? ProtocolVersionFormatter.FormatWithPrefix(Version.Value)
         : "未知版本";
 
@@ -158,12 +161,14 @@ public sealed record FirmwareIdentity(
     public void EnsureCompatibleWith(FirmwareIdentity target)
     {
         ArgumentNullException.ThrowIfNull(target);
-        if (Mode != target.Mode || DeviceType != target.DeviceType || DeviceId != target.DeviceId)
+        if (Mode != target.Mode || DeviceType != target.DeviceType || DeviceId != target.DeviceId ||
+            McuVersion16.HasValue != target.McuVersion16.HasValue)
         {
             throw new InvalidOperationException(
                 $"A/B 镜像类型不一致：{DisplayName}（{DeviceTypeCode}）与 {target.DisplayName}（{target.DeviceTypeCode}）。");
         }
-        if (Version.HasValue && target.Version.HasValue && Version.Value == target.Version.Value)
+        if ((Version.HasValue && Version == target.Version) ||
+            (McuVersion16.HasValue && McuVersion16 == target.McuVersion16))
         {
             throw new InvalidOperationException("A/B 镜像版本相同，不能制作差分包。");
         }
@@ -185,6 +190,19 @@ public static class FirmwareIdentityReader
         ArgumentException.ThrowIfNullOrWhiteSpace(imagePath);
         var fullPath = Path.GetFullPath(imagePath);
         await using var stream = File.OpenRead(fullPath);
+        var probe = new byte[(int)Math.Min(stream.Length, McuAppImageReader.Version16ProbeLength)];
+        await stream.ReadExactlyAsync(probe, cancellationToken);
+        if (McuAppImageReader.HasVersion16Marker(probe))
+        {
+            if (mode != OtaMode.IPM)
+                throw new InvalidDataException("当前文件是 IPM MCU 固件，请切换到 IPM 模式。");
+            var mcu = McuAppImageReader.Read(fullPath);
+            stream.Position = 0;
+            var hash = await SHA256.HashDataAsync(stream, cancellationToken);
+            return new FirmwareIdentity(FirmwareDeviceType.Mcu, null, false, fullPath, stream.Length,
+                Convert.ToHexString(hash).ToLowerInvariant(), mode, IpmImageIdentity.Mcu,
+                McuVersion16: mcu.Version);
+        }
         if (mode == OtaMode.IPM)
         {
             if (!Path.GetExtension(fullPath).Equals(".bin", StringComparison.OrdinalIgnoreCase))

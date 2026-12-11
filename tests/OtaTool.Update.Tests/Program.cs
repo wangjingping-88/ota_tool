@@ -11,6 +11,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("正式版检查与 24 小时节流", TestUpdateCheckThrottleAsync),
     ("失败检查按 2 小时节流且手动检查绕过", TestFailedCheckThrottleAsync),
     ("相同版本与不完整 Release 被正确区分", TestReleaseValidationAsync),
+    ("识别单文件 Release 并保留手动下载入口", TestExecutableReleaseAsync),
     ("更新包下载、摘要校验与安全解压", TestDownloadAndPrepareAsync),
     ("摘要不匹配时清理全部临时文件", TestDigestMismatchCleanupAsync),
     ("ZIP 路径穿越与缺失文件被拒绝", TestZipValidationAsync),
@@ -108,6 +109,22 @@ static async Task TestReleaseValidationAsync()
         Assert(result.Status == UpdateCheckStatus.Failed, "缺少校验资产的 Release 必须被拒绝");
         Assert(result.ErrorMessage?.Contains("资源", StringComparison.Ordinal) == true, "错误应说明 Release 资源异常");
     }
+}
+
+static async Task TestExecutableReleaseAsync()
+{
+    using var fixture = new UpdateFixture();
+    fixture.Handler.SingleExecutable = true;
+    using var service = fixture.CreateService();
+    var check = await service.CheckForUpdatesAsync(force: true);
+    Assert(check.Release is { IsSingleExecutable: true, ChecksumAsset: null },
+        "仅含 EXE 的新版应可发现，并走手动更新入口");
+    try
+    {
+        await service.DownloadAndPrepareAsync(check.Release!, progress: null);
+        throw new Exception("单文件发布不能走旧目录更新器");
+    }
+    catch (InvalidOperationException exception) when (exception.Message.Contains("手动替换")) { }
 }
 
 static async Task TestDownloadAndPrepareAsync()
@@ -285,6 +302,7 @@ sealed class ReleaseHandler(byte[] package, byte[] checksum) : HttpMessageHandle
     public HttpStatusCode ReleaseStatusCode { get; set; } = HttpStatusCode.OK;
     public string TagName { get; set; } = "v0.2.0";
     public bool IncludeChecksumAsset { get; set; } = true;
+    public bool SingleExecutable { get; set; }
     public bool CorruptPackageDownload { get; set; }
 
     protected override Task<HttpResponseMessage> SendAsync(
@@ -298,13 +316,13 @@ sealed class ReleaseHandler(byte[] package, byte[] checksum) : HttpMessageHandle
             {
                 return Task.FromResult(new HttpResponseMessage(ReleaseStatusCode));
             }
-            var packageName = "OtaTool-v0.2.0-win-x64-portable.zip";
+            var packageName = SingleExecutable ? "OtaTool-v0.2.0-win-x64.exe" : "OtaTool-v0.2.0-win-x64-portable.zip";
             var checksumName = $"{packageName}.sha256.txt";
             var assets = new List<object>
             {
                 new { name = packageName, browser_download_url = "https://download.test/package", size = package.Length, digest = $"sha256:{TestData.Sha256(package)}" },
             };
-            if (IncludeChecksumAsset)
+            if (IncludeChecksumAsset && !SingleExecutable)
             {
                 assets.Add(new { name = checksumName, browser_download_url = "https://download.test/checksum", size = checksum.Length, digest = $"sha256:{TestData.Sha256(checksum)}" });
             }
