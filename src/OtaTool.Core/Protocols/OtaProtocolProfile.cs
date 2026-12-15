@@ -224,6 +224,10 @@ public static class OtaTaskValidator
                     task.PackageMetadata is null ||
                     !task.PackageMetadata.Sha256.Equals(package.Sha256, StringComparison.OrdinalIgnoreCase))
                     return OtaTaskValidationResult.Failure("任务包记录与当前导入文件不一致。");
+                if (task.DeviceType == DeviceType.Mcu && (!package.UsesMcuVersion16 || package.Version != newVersion))
+                    return OtaTaskValidationResult.Failure("当前 MCU 空口升级要求 16 KiB UBoot 的完整 mcu.bin，且 IPMA 版本与任务目标一致。");
+                if (task.DeviceType == DeviceType.Sync && package.Length > PatchCapacityPolicy.IpmSyncPatchLimit)
+                    return OtaTaskValidationResult.Failure("IPM 同步差分包超过 44 KiB，将覆盖 MCU 升级日志区。");
                 if (!package.Md5.Equals(task.PatchMd5, StringComparison.OrdinalIgnoreCase) ||
                     !package.Sha256.Equals(task.PatchSha256, StringComparison.OrdinalIgnoreCase))
                     return OtaTaskValidationResult.Failure("任务哈希与 IPM 包清单不一致。");

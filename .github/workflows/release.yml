@@ -29,8 +29,10 @@ jobs:
       - name: 验证版本标签
         id: version
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          $tag = $env:RELEASE_TAG
           if ($tag -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
             throw "非法正式版本标签：$tag"
           }
@@ -51,7 +53,7 @@ jobs:
           dotnet run --project tests/OtaTool.App.SmokeTests/OtaTool.App.SmokeTests.csproj -c Release --no-build
           dotnet run --project tests/OtaTool.Update.Tests/OtaTool.Update.Tests.csproj -c Release --no-build
 
-      - name: 生成 Windows x64 单文件
+      - name: 生成 Windows x64 轻量单文件
         shell: pwsh
         run: |
           .\scripts\Publish-WinX64.ps1 `
@@ -59,29 +61,42 @@ jobs:
             -Version '${{ steps.version.outputs.version }}' `
             -SourceRevisionId '${{ github.sha }}'
 
-      - name: 上传并发布单文件 Release
+      - name: 上传并发布轻量单文件 Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = '${{ steps.version.outputs.tag }}'
           $package = "OtaTool-$tag-win-x64.exe"
+          $packagePath = ".\artifacts\publish\$package"
           $releaseArguments = @(
             'release', 'create', $tag,
-            ".\artifacts\publish\$package",
+            $packagePath,
             '--draft', '--title', $tag
           )
+          $runtimeNotes = @'
+          ## Windows x64 运行要求
+
+          此版本只分发一个轻量 EXE，不包含 .NET 运行时。请安装 x64 的 **.NET 8 Desktop Runtime** 和 **ASP.NET Core Runtime 8.0**。缺少运行时时，启动 EXE 会提示下载安装。安装完成后重新打开 EXE。
+
+          [Microsoft .NET 8 运行时下载](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)
+          '@
           $notesFile = ".\docs\releases\$tag.md"
           if (Test-Path -LiteralPath $notesFile) {
-            $releaseArguments += @('--notes-file', $notesFile)
+            $combinedNotes = Join-Path $env:RUNNER_TEMP "ota-tool-$tag-notes.md"
+            @($runtimeNotes, '', (Get-Content -LiteralPath $notesFile -Raw)) |
+              Set-Content -LiteralPath $combinedNotes -Encoding utf8
+            $releaseArguments += @('--notes-file', $combinedNotes)
           } else {
-            $releaseArguments += '--generate-notes'
+            $releaseArguments += @('--generate-notes', '--notes', $runtimeNotes)
           }
           gh @releaseArguments
-          gh release view $tag --json assets | ConvertFrom-Json | ForEach-Object {
-            $names = @($_.assets.name)
-            if ($names.Count -ne 1 -or $names[0] -ne $package) {
-              throw 'Release 资产上传不完整。'
-            }
+          if ($LASTEXITCODE -ne 0) { throw '创建草稿 Release 或上传资产失败。' }
+          $release = gh release view $tag --json assets
+          if ($LASTEXITCODE -ne 0) { throw '无法核对 Release 资产。' }
+          $assets = @(($release | ConvertFrom-Json).assets)
+          if ($assets.Count -ne 1 -or $assets[0].name -ne $package -or
+              $assets[0].size -ne (Get-Item -LiteralPath $packagePath).Length) {
+            throw 'Release 必须且只能包含本次构建的轻量 EXE。'
           }
           gh release edit $tag --draft=false

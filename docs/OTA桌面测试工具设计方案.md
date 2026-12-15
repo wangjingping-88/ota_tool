@@ -2,7 +2,7 @@
 
 ## 1. 建设目标
 
-开发独立、可扩展的 Windows OTA 测试工具，采用 `.NET 8 + WPF + MVVM`，发布为 `win-x64 self-contained`。
+开发独立、可扩展的 Windows OTA 测试工具，采用 `.NET 8 + WPF + MVVM`，发布为依赖系统 .NET 运行时的 Windows x64 轻量单文件 EXE。
 
 工具不绑定任何单一产品，运行时必须选择协议模式：
 

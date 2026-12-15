@@ -59,6 +59,7 @@ public static class PatchCapacityPolicy
     public const long RoadLightNodePatchLimit = 112 * 1024;
     public const long AsyncPatchLimit = 0x2F000;
     public const long SyncPatchLimit = 0xD000;
+    public const long IpmSyncPatchLimit = 0xB000;
     public const long GatewayPatchLimit = 0x200000;
 
     public static PatchCapacityCheckResult Check(

@@ -1,6 +1,6 @@
 # OTA 桌面工具在线升级方案
 
-> 文档状态：阶段一至三已实现并通过本地测试，阶段四等待 GitHub 首次发布验收
+> 本文保留早期 ZIP 版本的更新器设计。当前轻量版的运行要求、发布与更新方式见第 11 节。
 > 初始版本：`v0.1.0`
 > 目标平台：Windows x64 便携版
 > 源码目标目录：`D:\code\ota_tool`
@@ -72,7 +72,7 @@ D:\code\ota_tool\
 - 将 Patch 制作、Patch 还原测试和日志分析所需脚本一并迁入新仓库。
 - 将 `bsdiff_cmd.exe` 等运行时资源纳入新仓库或发布资产，不再从 EcoLink 父目录引用。
 - 删除源码构建期间对 `D:\code\EcoLink\tools\analyze_ota_logs.py` 等固定路径的依赖。
-- 发布包必须完全自包含，在不存在 EcoLink 工作区的电脑上仍可正常运行。
+- 发布包内置原生差分工具和脚本。安装所需 .NET 运行时后，应用可以独立于源码工作区运行。
 - 独立仓库完成构建和发布验证前，不删除 EcoLink 中的旧源码；验证完成后再移除旧目录，并将 EcoLink 文档改为指向 GitHub Release。
 
 ## 4. 总体架构
@@ -348,24 +348,12 @@ OtaTool.App.exe --update-confirm <confirmation-file>
 
 ## 11. GitHub Actions 发布流程
 
-新增 `release.yml`：
+1. 由 `v*` 标签或手动工作流触发，核对标签格式及 `Directory.Build.props` 中的版本。
+2. 构建原生验证器，恢复依赖，编译并运行全部测试。
+3. 调用 `scripts/Publish-WinX64.ps1` 生成 `OtaTool-v<版本>-win-x64.exe`。EXE 内置差分工具、还原验证器和日志脚本，依赖系统提供 .NET 运行时。
+4. 创建 Draft Release，附上运行时说明和下载入口。确认唯一的应用资产是上一步生成的 EXE 后发布。
 
-1. 由 `v*` Tag 或手动工作流触发。
-2. 验证 Tag 是否符合 `vMAJOR.MINOR.PATCH`。
-3. 恢复依赖并运行全部测试。
-4. 发布 `OtaTool.App`：`win-x64`、self-contained、非单文件便携目录。
-5. 发布 `OtaTool.Updater`：`win-x64`、self-contained、single-file、`WinExe`。
-6. 将更新器、脚本、原生差分程序和必要资源复制到应用发布目录。
-7. 对发布目录执行包内容检查。
-8. 生成便携 ZIP 和 `.sha256.txt`。
-9. 先创建 Draft Release 并上传全部资产，资产齐全后再发布正式 Release。
-
-初始发布步骤：
-
-1. 发布 `v0.1.0`，作为具备在线升级能力的安装基线。
-2. 安装并保存一套真实用户配置。
-3. 发布 `v0.1.1`，验证完整在线升级和数据保留。
-4. 人为制造一次新版启动确认失败，验证自动回滚。
+运行需要 x64 的 .NET 8 Desktop Runtime 和 ASP.NET Core Runtime 8.0。缺少运行时时，双击 EXE 会出现 .NET 下载提示。应用发现新单文件版本时会打开 Release 下载页，关闭旧程序后即可运行下载的新 EXE。历史 ZIP 资产仍由原更新器处理。 [Microsoft .NET 8 下载页](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)
 
 ## 12. 测试方案
 

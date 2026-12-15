@@ -20,7 +20,8 @@ public sealed record GatewayFinalResult(
     byte NewVersion,
     string DeviceType,
     string Prompt,
-    bool IsSuccess);
+    bool IsSuccess,
+    uint SessionId = 0);
 
 public sealed record GatewayOtaRequestAck(
     int TaskSequence,
@@ -52,6 +53,8 @@ public sealed record GatewayOtaSubtask(
     public string CacheResult { get; init; } = string.Empty;
 }
 
+public sealed record OtaPrepareMissing(uint DeviceId, string Reason);
+
 public sealed record GatewayOtaStatus(
     int QuerySequence,
     int TaskSequence,
@@ -68,6 +71,12 @@ public sealed record GatewayOtaStatus(
     IReadOnlyList<GatewayOtaStage> Stages,
     IReadOnlyList<GatewayOtaSubtask> Subtasks)
 {
+    public int? PrepareExpected { get; init; }
+    public int? PrepareReady { get; init; }
+    public int? PrepareMissingCount { get; init; }
+    public bool PrepareDiscovery { get; init; }
+    public IReadOnlyList<OtaPrepareMissing> PrepareMissing { get; init; } = [];
+
     public int? NodeRetryCount { get; init; }
 
     public int? RetryRound { get; init; }
@@ -741,7 +750,8 @@ public static class OtaMessageCodec
             }
             var deviceType = root.TryGetProperty("dev_type", out var typeElement) ? typeElement.GetString() ?? string.Empty : string.Empty;
             result = new GatewayFinalResult(sequence, oldVersion, newVersion, deviceType, prompt,
-                prompt.Equals("upgrade process has end!", StringComparison.OrdinalIgnoreCase));
+                prompt.Equals("upgrade process has end!", StringComparison.OrdinalIgnoreCase),
+                GetOptionalUInt(root, "session_id") ?? 0);
             return true;
         }
         catch (Exception exception) when (IsMalformedPayloadException(exception))
@@ -779,6 +789,11 @@ public static class OtaMessageCodec
                 stages,
                 subtasks)
             {
+                PrepareExpected = GetOptionalNonNegativeInt(otaStatus, "prepare_expected"),
+                PrepareReady = GetOptionalNonNegativeInt(otaStatus, "prepare_ready"),
+                PrepareMissingCount = GetOptionalNonNegativeInt(otaStatus, "prepare_missing_count"),
+                PrepareDiscovery = otaStatus.TryGetProperty("prepare_discovery", out var discovery) && discovery.ValueKind == JsonValueKind.True,
+                PrepareMissing = ParsePrepareMissing(otaStatus),
                 NodeRetryCount = GetOptionalInt(otaStatus, "node_retry_count"),
                 RetryRound = GetOptionalInt(otaStatus, "retry_round"),
                 FailedNodes = ParseFailedNodes(otaStatus),
@@ -902,6 +917,18 @@ public static class OtaMessageCodec
                 GetString(stage, "reason")));
         }
         return result;
+    }
+
+    private static IReadOnlyList<OtaPrepareMissing> ParsePrepareMissing(JsonElement status)
+    {
+        if (!status.TryGetProperty("prepare_missing", out var entries) || entries.ValueKind != JsonValueKind.Array) return [];
+        var missing = new List<OtaPrepareMissing>();
+        foreach (var entry in entries.EnumerateArray())
+        {
+            if (entry.ValueKind == JsonValueKind.Object && GetOptionalUInt(entry, "dev_id") is uint id && id > 0)
+                missing.Add(new(id, GetString(entry, "reason")));
+        }
+        return missing;
     }
 
     private static IReadOnlyList<OtaFailedNode> ParseFailedNodes(JsonElement otaStatus)

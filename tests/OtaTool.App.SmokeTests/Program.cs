@@ -80,7 +80,7 @@ static class Program
         Check(vm.IsIpm && !vm.IsEcoLink && !vm.IsTraditional, "启动模式恢复失败。");
         Check(vm.EcoLinkSettingsVisibility == Visibility.Collapsed && vm.ModernOtaVisibility == Visibility.Visible &&
             vm.IpmVisibility == Visibility.Visible && vm.McuImageLimit == 256 * 1024 &&
-            vm.SyncPatchLimit == 52 * 1024 && vm.GatewayPatchLimit == 2 * 1024 * 1024,
+            vm.SyncPatchLimit == 44 * 1024 && vm.GatewayPatchLimit == 2 * 1024 * 1024,
             "IPM 门限显示或默认值错误。");
         Check(vm.TaskTypes.SequenceEqual(new[] { "网关升级", "倾角定位-同步升级", "倾角定位-MCU升级" }), "IPM 任务类型不正确。");
         Check(vm.UpgradePatchChoices.Count == 1 && vm.SelectedUpgradePatch?.OtaDeviceType == DeviceType.Mcu, "MCU 包筛选失败。");
@@ -141,9 +141,14 @@ static class Program
         {
             Scope = TargetScope.SpecifiedIds, ResolutionMode = OtaTargetResolutionMode.FixedIds, DeviceIds = ["10001"],
         } };
-        try { resolveTargets.Invoke(vm, [fixedSyncItem, broadcastSnapshot]); throw new Exception("IPM 定向同步任务绕过在线目标检查。"); }
-        catch (TargetInvocationException e) when (e.InnerException is InvalidOperationException error &&
-            error.Message.Contains("倾角定位同步端", StringComparison.Ordinal) && !error.Message.Contains("Extender", StringComparison.Ordinal)) { }
+        foreach (var item in new[] { fixedSyncItem, fixedSyncItem with { DeviceType = DeviceType.Mcu } })
+        {
+            await (Task)discoverSnapshot.Invoke(vm, [new[] { item }, CancellationToken.None])!;
+            var fixedTargets = resolveTargets.Invoke(vm, [item, broadcastSnapshot])!;
+            var target = (OtaTaskTarget)fixedTargets.GetType().GetProperty("Target")!.GetValue(fixedTargets)!;
+            Check(target.Scope == TargetScope.SpecifiedIds && target.DeviceIds.SequenceEqual(new[] { "10001" }),
+                "IPM 离线定向目标应交给网关唤醒并按原 ID 确认。");
+        }
         try { resolveTargets.Invoke(vm, [broadcastItem with { Mode = OtaMode.EcoLink }, broadcastSnapshot]);
             throw new Exception("EcoLink 同步任务错误复用了 IPM 广播豁免。"); }
         catch (TargetInvocationException e) when (e.InnerException is InvalidOperationException error &&
@@ -424,11 +429,14 @@ static class Program
             {
                 string path;
                 if (!string.IsNullOrEmpty(pairRoot))
-                    path = Directory.GetFiles(Path.Combine(pairRoot, project), $"ipm_{project}_v0.{version}_*.bin").Single();
+                {
+                    var tag = project == "mcu_app" ? $"0.0.{version}" : $"0.{version}";
+                    path = Directory.GetFiles(Path.Combine(pairRoot, project), $"ipm_{project}_v{tag}_*.bin").Single();
+                }
                 else
                 {
                     path = Path.Combine(root, $"{project}_v{version}.bin");
-                    var bytes = project == "mcu_app" ? McuImageFixture.Factory(McuImageFixture.App(version: version))
+                    var bytes = project == "mcu_app" ? McuImageFixture.Version16Package(version)
                         : RadioFirmwareFixture(version, (byte)(project == "wiota" ? 2 : 8));
                     await File.WriteAllBytesAsync(path, bytes);
                 }
@@ -436,7 +444,18 @@ static class Program
             }
             await ImportFirmware(paths[0], true);
             await ImportFirmware(paths[1], false);
-            Check(vm.OldVersion == "1" && vm.NewVersion == "2", project + " A/B 版本未正确读取。");
+            var isMcu = project == "mcu_app";
+            var oldVersion = isMcu ? "0.0.1" : "1";
+            var newVersion = isMcu ? "0.0.2" : "2";
+            if (isMcu)
+            {
+                vm.SelectedTaskType = "倾角定位-MCU升级";
+                var first = await PatchMetadata.FromFileAsync(paths[0]);
+                var second = await PatchMetadata.FromFileAsync(paths[1]);
+                vm.SelectedUpgradePatch = vm.UpgradePatchChoices.Single(x => x.Sha256 == second.Sha256 && Path.GetDirectoryName(x.FilePath) == vm.PatchOutputDirectory);
+                vm.SelectedReverseUpgradePatch = vm.ReverseUpgradePatchChoices.Single(x => x.Sha256 == first.Sha256 && Path.GetDirectoryName(x.FilePath) == vm.PatchOutputDirectory);
+            }
+            Check(vm.OldVersion == oldVersion && vm.NewVersion == newVersion, project + " A/B 版本未正确读取。");
             if (project == "wiota")
             {
                 Check(vm.CanGeneratePatch && vm.SelectedTaskType == "倾角定位-同步升级" &&
@@ -460,7 +479,8 @@ static class Program
             {
                 var expected = project == "gateway" ? DeviceType.Gateway : DeviceType.Mcu;
                 Check(!vm.CanGeneratePatch && vm.SelectedUpgradePatch?.OtaDeviceType == expected &&
-                    vm.SelectedUpgradePatch.NewVersion == 2 && vm.SelectedReverseUpgradePatch?.NewVersion == 1,
+                    (isMcu ? vm.SelectedUpgradePatch.McuVersion16 == 2 && vm.SelectedReverseUpgradePatch?.McuVersion16 == 1 :
+                        vm.SelectedUpgradePatch.NewVersion == 2 && vm.SelectedReverseUpgradePatch?.NewVersion == 1),
                     project + " 完整固件未自动匹配正反向版本。");
                 vm.PatchNameSuffix = "identitytest";
                 foreach (var path in paths)
@@ -481,7 +501,7 @@ static class Program
                 }
                 var template = await (Task<OtaTestPlanItemTemplate>)typeof(MainWindowViewModel)
                     .GetMethod("BuildTestPlanItemTemplateAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(vm, [OtaTestPlanExecutionKind.Cycle, 1])!;
-                Check(template.DeviceType == expected && template.OldVersion == "1" && template.NewVersion == "2",
+                Check(template.DeviceType == expected && template.OldVersion == oldVersion && template.NewVersion == newVersion,
                     project + " 完整镜像不能用于循环升级计划。");
             }
         }

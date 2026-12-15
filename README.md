@@ -30,7 +30,7 @@ dotnet run --project .\tests\OtaTool.Update.Tests\OtaTool.Update.Tests.csproj -c
 .\scripts\Publish-WinX64.ps1
 ```
 
-默认输出到仓库根目录的 `publish/win-x64`。Windows x64 预览与正式 Release 都只分发一个 `OtaTool-v<版本>-win-x64.exe`。差分工具、还原验证器与日志脚本已内置。
+默认输出到仓库根目录的 `publish/win-x64`。Windows x64 预览与正式 Release 都只分发一个轻量 `OtaTool-v<版本>-win-x64.exe`，不包含 .NET 运行时。差分工具、还原验证器与日志脚本已内置。GitHub Actions 使用同一脚本生成正式包，并在 Release 说明中附上运行时下载入口。
 
 接收方需要安装 x64 的 [.NET 8 Desktop Runtime 和 ASP.NET Core Runtime](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)，后者供本地 HTTP Range 服务使用。缺少运行时时，双击 EXE 会显示 .NET 下载提示。安装后重新打开 EXE 即可。
 
@@ -43,3 +43,5 @@ dotnet run --project .\tests\OtaTool.Update.Tests\OtaTool.Update.Tests.csproj -c
 `v0.2.8` 新增 IPM 升级与 MCU 无 uboot 下载联调模式，切换 EcoLink 查询到 WIoTa 2.0，并更新设备类型、Patch 门限及模式隔离。完整变更与固件前置条件见 [v0.2.8 发布说明](docs/releases/v0.2.8.md)。
 
 `v0.2.9` 汇总 v0.2.8 之后的本地改动：IPM MCU 使用 `IPMAPP01` 及统一镜像标识识别版本，烧录和 OTA 均使用完整 BIN；IPM WIoTa Patch 独立命名并绑定模式，MCU 完整镜像门限为 256 KiB。同时修复 MCU 慢速升级工具超时和同步广播预检误用在线目标规则，MQTT 心跳改为计数显示。见 [v0.2.9 变更说明](docs/releases/v0.2.9.md)、[IPM 模式升级说明](docs/IPM模式升级说明.md)和[镜像版本识别规则](docs/IPM镜像内嵌版本识别规则.md)。
+
+`v0.2.10` 适配 16 KiB UBoot 布局的 MCU 完整包，调整 IPM 同步差分上限、目标唤醒及终态确认，并改用轻量单 EXE 发布。 [v0.2.10 变更说明](docs/releases/v0.2.10.md)

@@ -1842,7 +1842,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
     public long AsyncPatchLimit { get => _asyncPatchLimit; set => SetProperty(ref _asyncPatchLimit, Math.Max(1, value)); }
 
-    public long SyncPatchLimit { get => _syncPatchLimit; set => SetProperty(ref _syncPatchLimit, Math.Max(1, value)); }
+    public long SyncPatchLimit { get => _syncPatchLimit; set => SetProperty(ref _syncPatchLimit, IsIpm ? Math.Clamp(value, 1L, PatchCapacityPolicy.IpmSyncPatchLimit) : Math.Max(1, value)); }
 
     public long GatewayPatchLimit { get => _gatewayPatchLimit; set => SetProperty(ref _gatewayPatchLimit, Math.Max(1, value)); }
 
@@ -4874,6 +4874,16 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
                 ? $" · Extender {activeSubtask.ExtenderId}"
                 : $" · Extender {activeSubtask.ExtenderId}：成功 {activeSubtask.SuccessCount}/{activeSubtask.TargetCount}";
         GatewayStageSummary = $"{OtaStatusDisplay.State(displayState)} · {OtaStatusDisplay.StageSummary(displayStage, activeSubtask, _gatewayStatusDeviceType, usesCachedPackage)}{progressText}{subtaskText} · 已用时 {DurationDisplay.Format(status.TaskElapsedMs ?? 0)}";
+        if (IsIpm && status.PrepareExpected.HasValue && (status.PrepareExpected > 0 || status.PrepareDiscovery))
+        {
+            var scope = status.PrepareDiscovery ? "本轮发现" : "指定目标";
+            GatewayStageSummary += $" · {scope}已准备 {status.PrepareReady ?? 0}/{status.PrepareExpected}";
+            if (status.PrepareMissingCount > 0)
+            {
+                var missing = string.Join("、", status.PrepareMissing.Select(item => $"{item.DeviceId}（{item.Reason}）"));
+                GatewayStageSummary += $" · 缺席 {status.PrepareMissingCount} 台 {missing}";
+            }
+        }
         GatewayStageColor = StatusColor.For(displayState);
         if (_gatewayTaskSequence != status.TaskSequence)
         {
@@ -6897,7 +6907,8 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         }
 
         var deviceType = GetSelectedTaskDeviceType();
-        if (deviceType == DeviceType.Mcu) return ParsePositiveUIntLines(TargetIdList).Count() is >= 1 and <= 16;
+        if (IsIpm && (deviceType == DeviceType.Mcu || (deviceType == DeviceType.Sync && IsSpecifiedTarget)))
+            return ParsePositiveUIntLines(TargetIdList).Count() is >= 1 and <= 16;
         if (deviceType == DeviceType.Gateway)
         {
             return _gatewaySoftwareVersion == expectedVersion &&
@@ -7149,7 +7160,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         }
         if (deviceType is DeviceType.Sync or DeviceType.Async)
         {
-            if (IsIpm && deviceType == DeviceType.Sync && !IsSpecifiedTarget) return null;
+            if (IsIpm && deviceType == DeviceType.Sync) return null; // 网关唤醒后逐台核实类型和运行版本。
             // 鉴权列表使用 Gateway 端点类型 2；固件标识和 WIoTa 应用帧使用独立的 ExtenderS=3。
             var expectedType = OtaMessageCodec.GatewayAuthSyncDeviceType;
             var requestedIds = deviceIds
@@ -8497,9 +8508,9 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             gateway = await _deviceDiscovery.QueryGatewayBasicInfoAsync(GatewayId, cancellationToken);
         }
         IReadOnlyList<GatewayExtenderInfo> extenders = [];
-        if (items.Any(item => item.DeviceType is DeviceType.Mcu or DeviceType.Async or DeviceType.Node ||
-                              (item.DeviceType == DeviceType.Sync &&
-                               (item.Mode != OtaMode.IPM || item.TargetRule.Scope != TargetScope.Broadcast))))
+        if (items.Any(item => item.DeviceType is DeviceType.Async or DeviceType.Node ||
+                              (item.DeviceType == DeviceType.Sync && (item.Mode != OtaMode.IPM ||
+                               (item.TargetRule.Scope != TargetScope.Broadcast && item.TargetRule.ResolutionMode == OtaTargetResolutionMode.DynamicMatch)))))
         {
             extenders = await _deviceDiscovery.DiscoverExtendersAsync(GatewayId, cancellationToken);
         }
@@ -8626,16 +8637,17 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
                 : OtaTaskTarget.Specified(item.TargetRule.DeviceIds.ToArray());
             return new PreparedPlanTargets(target, item.TargetRule.ExtenderTargets, item.TargetRule.NodeType);
         }
-        if (item.DeviceType == DeviceType.Mcu)
+        if (item.DeviceType == DeviceType.Mcu ||
+            (item.Mode == OtaMode.IPM && item.DeviceType == DeviceType.Sync &&
+             item.TargetRule.Scope != TargetScope.Broadcast && item.TargetRule.ResolutionMode == OtaTargetResolutionMode.FixedIds))
         {
             var ids = item.TargetRule.DeviceIds;
             if (item.Mode != OtaMode.IPM || item.TargetRule.ResolutionMode != OtaTargetResolutionMode.FixedIds || ids.Count is < 1 or > 16)
-                throw new InvalidOperationException("MCU 必须固定选择 1～16 个 WIoTa ID；不支持按 MCU 版本自动发现。");
+                throw new InvalidOperationException("定向升级必须指定 1～16 个同步终端的应用设备 ID。");
             var unique = new HashSet<uint>();
             foreach (var value in ids)
-                if (!uint.TryParse(value, out var id) || id == 0 || !unique.Add(id) ||
-                    !snapshot.Extenders.TryGetValue(id, out var terminal) || terminal.DeviceType != 2)
-                    throw new InvalidOperationException("MCU 目标重复、无效或未在当前同步端鉴权列表中。");
+                if (!uint.TryParse(value, out var id) || id == 0 || !unique.Add(id))
+                    throw new InvalidOperationException("同步终端应用设备 ID 必须为唯一的正整数。");
             return new PreparedPlanTargets(OtaTaskTarget.Specified(ids.ToArray()), [], null);
         }
         if (item.DeviceType == DeviceType.Gateway)
@@ -9009,10 +9021,9 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         }
         if (task.Mode == OtaMode.IPM && task.PackageKind == PackageKind.FullImage)
             return new(OtaTaskState.Succeeded, "完整包升级以本次网关任务的最终成功状态为准。");
-        if (task.Mode == OtaMode.IPM && task.DeviceType == DeviceType.Sync &&
-            task.Target.Scope == TargetScope.Broadcast && task.BroadcastTargetSnapshot.Count == 0)
+        if (task.Mode == OtaMode.IPM && task.DeviceType == DeviceType.Sync)
         {
-            return new(OtaTaskState.Succeeded, "同步广播由本次会话 cmd=9 最终成功状态确认；预检时无在线目标快照，无法逐台复查版本。");
+            return new(OtaTaskState.Succeeded, "同步端已重启并由网关按本次任务名单核实实际版本，以 cmd=9 最终状态确认。");
         }
         if (task.Mode == OtaMode.Traditional)
         {

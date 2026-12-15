@@ -21,4 +21,8 @@
     <PublishReadyToRun>false</PublishReadyToRun>
   </PropertyGroup>
 
+  <Target Name="RequireFrameworkDependentPublish" BeforeTargets="PrepareForPublish" Condition="'$(SelfContained)' == 'true'">
+    <Error Text="OTA 测试平台只发布依赖系统 .NET 运行时的轻量版。" />
+  </Target>
+
 </Project>

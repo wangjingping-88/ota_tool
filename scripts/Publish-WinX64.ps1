@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$OutputPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'publish\win-x64'),
-    [string]$Version = '0.2.9',
+    [string]$Version = '',
     [string]$SourceRevisionId = '',
     [string]$BuildMetadata = ''
 )
@@ -9,6 +9,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $projectPath = Join-Path $repositoryRoot 'src\OtaTool.App\OtaTool.App.csproj'
+if (-not $Version) {
+    [xml]$buildProperties = Get-Content -LiteralPath (Join-Path $repositoryRoot 'Directory.Build.props') -Raw
+    $Version = $buildProperties.Project.PropertyGroup.VersionPrefix
+}
 $OutputPath = [IO.Path]::GetFullPath($OutputPath)
 $allowedRoots = @('publish', 'artifacts', 'bin') | ForEach-Object {
     [IO.Path]::GetFullPath((Join-Path $repositoryRoot $_)) + [IO.Path]::DirectorySeparatorChar

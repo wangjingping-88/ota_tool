@@ -18,6 +18,10 @@ static class IpmTests
         Check((int)OtaMode.EcoLink == 1 && (int)OtaMode.IPM == 2 && (int)DeviceType.Node == 3 && (int)DeviceType.Mcu == 4,
             "枚举必须追加，旧值不可改变。");
         var profile = new IpmProtocolProfile();
+        const string preparation = """{"cmd":9,"ota_status":{"query_seq":2,"task_seq":1,"result":"OK","prepare_discovery":true,"prepare_expected":2,"prepare_ready":1,"prepare_missing_count":1,"prepare_missing":[{"dev_id":10001,"reason":"PREPARE_NO_REPLY"}]}}""";
+        Check(OtaMessageCodec.TryParseGatewayStatus(preparation, out var prepared) && prepared is not null &&
+            prepared.PrepareDiscovery && prepared.PrepareExpected == 2 && prepared.PrepareReady == 1 &&
+            prepared.PrepareMissing.Single() == new OtaPrepareMissing(10001, "PREPARE_NO_REPLY"), "准备状态与缺席设备未匹配。");
         await CheckFirmwareIdentitiesAsync(root);
         await CheckVersion16McuAsync(root);
         await IpmMcuProgressTimeoutTests.RunAsync(root);
@@ -127,6 +131,10 @@ static class IpmTests
         await File.WriteAllTextAsync(IpmPackageMetadata.SidecarPath(legacyFile), JsonSerializer.Serialize(legacyMetadata));
         Check(!OtaTaskValidator.Validate(TaskFor(packagePath: legacyFile, packageMetadata: legacyMetadata), profile).IsValid,
             "历史无 UBoot 镜像不应进入正式升级。");
+        Check(!OtaTaskValidator.Validate(TaskFor(), profile).IsValid, "旧 32 KiB 布局不能用于当前空口升级。");
+        valid = McuImageFixture.Version16Package(2);
+        await File.WriteAllBytesAsync(file, valid);
+        metadata = await IpmPackageMetadata.CreateAsync(file, DeviceType.Mcu, PackageKind.FullImage, 2, IpmPackageMetadata.FirmwareAddress);
         var task = TaskFor();
         Check(OtaTaskValidator.Validate(task, profile).IsValid, "合法 MCU 包未通过。");
         foreach (var invalid in new[] { TaskFor(ids: []), TaskFor(ids: ["1", "01"]), TaskFor(ids: ["0"]),
@@ -155,6 +163,15 @@ static class IpmTests
             Check(!ota.TryGetProperty("targets", out _), "广播或网关不应携带目标。");
             Check(ota.GetProperty("type").GetInt32() == (type == DeviceType.Sync ? 1 : 0), "包类型错误。");
             Check(ota.GetProperty("range").GetInt32() == (type == DeviceType.Sync ? 0 : 1), "范围编码错误。");
+        }
+        foreach (var length in new[] { 45056, 45057 })
+        {
+            var path = Path.Combine(root, $"sync-{length}.patch");
+            await File.WriteAllBytesAsync(path, new byte[length]);
+            var patch = await IpmPackageMetadata.CreateAsync(path, DeviceType.Sync, PackageKind.Patch, 2);
+            var sync = TaskFor(type: DeviceType.Sync, kind: PackageKind.Patch, packagePath: path, packageMetadata: patch);
+            Check(OtaTaskValidator.Validate(sync, profile).IsValid == (length == 45056),
+                $"同步差分 {length} 字节与 Journal 边界不符。");
         }
         Check(PatchCapacityPolicy.Check(DeviceType.Async, 0x2F001).IsAllowed == false &&
             PatchCapacityPolicy.Check(DeviceType.Sync, 0xD001).IsAllowed == false &&
@@ -189,7 +206,12 @@ static class IpmTests
                 var state = queries >= 5 ? "SUCCESS" : "RUNNING";
                 var stage = queries == 3 ? "COMMIT" : queries == 4 ? "BOOT_VERIFY" : "FINISHED";
                 if (queries == 3)
-                    transport.Inject("ucchip/up/sgw/123456/900", "{\"cmd\":6,\"old_ver\":1,\"new_ver\":2,\"dev_type\":\"ex_mcu\",\"prompt\":\"upgrade process has end!\"}");
+                {
+                    const string lateFailure = """{"cmd":6,"old_ver":1,"new_ver":2,"dev_type":"ex_mcu","prompt":"failed"}""";
+                    transport.Inject("ucchip/up/sgw/123456/900", lateFailure);
+                    transport.Inject("ucchip/up/sgw/123456/1", lateFailure);
+                    Check(starts.Count == 2 && !terminal.Task.IsCompleted, "旧 cmd=6 或单独的失败提示取消了当前任务。");
+                }
                 if (queries is 4 or 5) Check(!terminal.Task.IsCompleted, "COMMIT/BOOT_VERIFY 不应提前成功。");
                 var body = $"{{\"cmd\":9,\"ota_status\":{{\"query_seq\":{q},\"task_seq\":1,\"session_id\":77,\"result\":\"{result}\",\"status\":\"{state}\",\"stage\":\"{stage}\",\"file_size\":229376,\"transferred_bytes\":229376}}}}";
                 transport.Inject("ucchip/up/sgw/999999/1", body.Replace("RUNNING", "SUCCESS"));
@@ -245,6 +267,19 @@ static class IpmTests
         rejectionRunner.Updated += (_, update) => { if (update.State == OtaTaskState.Failed) rejected.TrySetResult(update); };
         await rejectionRunner.StartAsync(task);
         rejectionTransport.Inject("ucchip/up/sgw/123456/1", "{\"cmd\":6,\"old_ver\":1,\"new_ver\":2,\"dev_type\":\"ex_mcu\",\"prompt\":\"RESOURCE_UNAVAILABLE\"}");
+        Check(!rejected.Task.IsCompleted && rejectionRunner.HasActiveTask, "单条 cmd=6 不能判定任务失败。");
+        rejectionTransport.OnPublished = message =>
+        {
+            using var json = JsonDocument.Parse(message.GetPayloadAsUtf8());
+            if (json.RootElement.GetProperty("cmd").GetInt32() == 8)
+            {
+                var seq = json.RootElement.GetProperty("ota_status").GetProperty("query_seq").GetInt32();
+                var body = JsonSerializer.Serialize(new { cmd = 9, ota_status = new { query_seq = seq, task_seq = 1,
+                    session_id = 77, result = "OK", status = "FAILED", stage = "PREPARE" } });
+                rejectionTransport.Inject("ucchip/up/sgw/123456/9", body);
+            }
+            return Task.CompletedTask;
+        };
         await rejected.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         var store = new JsonSettingsStore(Path.Combine(root, "ipm-settings.json"));

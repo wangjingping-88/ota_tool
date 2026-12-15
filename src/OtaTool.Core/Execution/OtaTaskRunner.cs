@@ -770,7 +770,15 @@ public sealed class OtaTaskRunner : IAsyncDisposable, IOtaTaskLauncher
                     : failedStage is not null
                         ? $"Gateway 阶段失败：{failedStage.Stage} / {failedStage.Reason}"
                         : $"Gateway 状态：{status.Status} / {status.Stage}";
-                _ = FinishFailedAndCancelGatewayAsync(active, failureDetail, status, null);
+                if (active.Task.Mode == OtaMode.IPM)
+                {
+                    if (terminalState == OtaTaskState.Running)
+                        Emit(active, terminalState, failureDetail, status, null);
+                    else
+                        Finish(active, OtaTaskState.Failed, failureDetail, status, null);
+                }
+                else
+                    _ = FinishFailedAndCancelGatewayAsync(active, failureDetail, status, null);
             }
             else if (hasFailureFact)
             {
@@ -797,6 +805,14 @@ public sealed class OtaTaskRunner : IAsyncDisposable, IOtaTaskLauncher
 
         if (OtaMessageCodec.TryParseGatewayFinalResult(json, out var final) && final is not null && IsMatchingFinalResult(active, final))
         {
+            if (active.Task.Mode == OtaMode.IPM)
+            {
+                // cmd=6 可延迟到下一任务。只有本任务的 cmd=9 才能确认最终结果。
+                if (IsMatchingRequestAckTopic(message.Topic, active) &&
+                    (final.SessionId == 0 || active.SessionId == 0 || final.SessionId == active.SessionId))
+                    Emit(active, OtaTaskState.Running, $"网关报告 {final.Prompt}，等待本任务的状态查询确认。", null, final);
+                return;
+            }
             if (_profile.SupportsGatewayStatusPolling)
             {
                 if (final.IsSuccess)

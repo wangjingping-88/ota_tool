@@ -9,7 +9,7 @@ static class IpmMcuProgressTimeoutTests
     public static async Task RunAsync(string root)
     {
         var path = Path.Combine(root, "mcu_timeout.bin");
-        await File.WriteAllBytesAsync(path, McuImageFixture.Factory(McuImageFixture.App()));
+        await File.WriteAllBytesAsync(path, McuImageFixture.Version16Package(2));
         var metadata = await IpmPackageMetadata.CreateAsync(path, DeviceType.Mcu, PackageKind.FullImage,
             2, IpmPackageMetadata.FirmwareAddress);
         OtaTask CreateTask() => new()
