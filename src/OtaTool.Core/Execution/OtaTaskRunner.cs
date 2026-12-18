@@ -856,8 +856,7 @@ public sealed class OtaTaskRunner : IAsyncDisposable, IOtaTaskLauncher
     private static bool IsMatchingFinalResult(ActiveTask active, GatewayFinalResult final)
     {
         if (final.Sequence != 0 && final.Sequence != active.TaskSequence) return false;
-        if (!byte.TryParse(active.Task.OldVersion, out var expectedOldVersion) ||
-            !byte.TryParse(active.Task.NewVersion, out var expectedNewVersion) ||
+        if (!OtaTaskValidator.TryGetVersions(active.Task, out var expectedOldVersion, out var expectedNewVersion) ||
             final.OldVersion != expectedOldVersion ||
             final.NewVersion != expectedNewVersion)
         {

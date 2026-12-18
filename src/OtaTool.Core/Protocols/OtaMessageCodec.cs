@@ -16,8 +16,8 @@ public sealed record OutboundOtaMessage(string Topic, string JsonPayload, int Se
 
 public sealed record GatewayFinalResult(
     int Sequence,
-    byte OldVersion,
-    byte NewVersion,
+    ushort OldVersion,
+    ushort NewVersion,
     string DeviceType,
     string Prompt,
     bool IsSuccess,
@@ -172,11 +172,10 @@ public static class OtaMessageCodec
         }
         var patchUri = new Uri(task.PatchUrl, UriKind.Absolute);
 
-        if (!byte.TryParse(task.OldVersion, out var oldVersion) || oldVersion is < 1 or > 254 ||
-            !byte.TryParse(task.NewVersion, out var newVersion) || newVersion is < 1 or > 254 ||
+        if (!OtaTaskValidator.TryGetVersions(task, out var oldVersion, out var newVersion) ||
             oldVersion == newVersion)
         {
-            throw new InvalidOperationException("OTA 版本号必须是 1～254 且新旧版本不能相同。");
+            throw new InvalidOperationException("OTA 新旧版本无效。仅 IPM MCU 全包允许旧版本为 0。");
         }
 
         if (OtaProtocolProfiles.ValidateIpmContract(task) is { } error) throw new InvalidOperationException(error);
@@ -739,16 +738,16 @@ public static class OtaMessageCodec
             }
             var prompt = root.TryGetProperty("prompt", out var promptElement) ? promptElement.GetString() ?? string.Empty : string.Empty;
             var sequence = root.TryGetProperty("seq", out var seqElement) ? seqElement.GetInt32() : 0;
+            var deviceType = root.TryGetProperty("dev_type", out var typeElement) ? typeElement.GetString() ?? string.Empty : string.Empty;
+            var isMcu = deviceType.Equals(ToProtocolDeviceType(DeviceType.Mcu), StringComparison.OrdinalIgnoreCase);
             if (!root.TryGetProperty("old_ver", out var oldElement) ||
-                !oldElement.TryGetByte(out var oldVersion) ||
-                oldVersion is < 1 or > 254 ||
+                !oldElement.TryGetUInt16(out var oldVersion) ||
                 !root.TryGetProperty("new_ver", out var newElement) ||
-                !newElement.TryGetByte(out var newVersion) ||
-                newVersion is < 1 or > 254)
+                !newElement.TryGetUInt16(out var newVersion) ||
+                !OtaTaskValidator.AreVersionsInRange(isMcu, oldVersion, newVersion))
             {
                 return false;
             }
-            var deviceType = root.TryGetProperty("dev_type", out var typeElement) ? typeElement.GetString() ?? string.Empty : string.Empty;
             result = new GatewayFinalResult(sequence, oldVersion, newVersion, deviceType, prompt,
                 prompt.Equals("upgrade process has end!", StringComparison.OrdinalIgnoreCase),
                 GetOptionalUInt(root, "session_id") ?? 0);

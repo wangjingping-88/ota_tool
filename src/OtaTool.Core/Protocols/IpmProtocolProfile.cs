@@ -4,6 +4,12 @@ namespace OtaTool.Core.Protocols;
 
 public sealed class IpmProtocolProfile : OtaProtocolProfile
 {
+    public const ushort AnyMcuSourceVersion = 0;
+
+    internal static bool IsMcuFullImage(OtaTask task) =>
+        task.Mode == OtaMode.IPM &&
+        task.DeviceType == DeviceType.Mcu && task.PackageKind == PackageKind.FullImage;
+
     public override OtaMode Mode => OtaMode.IPM;
     public override IReadOnlySet<DeviceType> SupportedDeviceTypes { get; } =
         new HashSet<DeviceType> { DeviceType.Gateway, DeviceType.Sync, DeviceType.Mcu };

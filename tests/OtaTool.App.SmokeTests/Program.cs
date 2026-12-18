@@ -277,16 +277,15 @@ static class Program
               vm.UpgradePatchChoices.Contains(version16Package), "新版 MCU 导入、目录恢复或升级包选择失败。");
         vm.SelectedReverseUpgradePatch = null;
         vm.SelectedUpgradePatch = version16Package;
-        Check(vm.NewVersionDisplay == "0.0.1" && vm.OldVersionDisplay == "未知" &&
-              vm.McuOldVersionInputVisibility == Visibility.Visible,
-            "新版 MCU 应显示完整版本并允许填写真实起始版本。");
+        Check(vm.NewVersionDisplay == "0.0.1" && vm.OldVersionDisplay == "不限",
+            "新版 MCU 应显示目标版本和不限起始版本。");
         var secondVersion16File = Path.Combine(root, "mcu-other-version.bin");
         await File.WriteAllBytesAsync(secondVersion16File, McuImageFixture.Version16Package(0x0002));
         await Import(secondVersion16File);
         vm.SelectedUpgradePatch = vm.UpgradePatchChoices.Single(x => x.McuVersion16 == 0x0001);
         vm.SelectedReverseUpgradePatch = vm.ReverseUpgradePatchChoices.Single(x => x.McuVersion16 == 0x0002);
-        Check(vm.NewVersionDisplay == "0.0.1" && vm.OldVersionDisplay == "0.0.2" &&
-              vm.McuOldVersionInputVisibility == Visibility.Collapsed, "反向包版本未生效。");
+        Check(vm.NewVersionDisplay == "0.0.1" && vm.OldVersionDisplay == "不限" && vm.OldVersion == "0.0.2",
+            "反向包应提供反向目标版本，不限制运行版本。");
         vm.ClearTestPlanCommand.Execute(null);
         vm.TargetIdList = "10001";
         vm.SelectedReverseUpgradePatch = null;
@@ -295,36 +294,36 @@ static class Program
         Check(vm.IsPatchDialogOpen, "IPM MCU 完整包旧版本未知时应允许入队。");
         await (Task)typeof(MainWindowViewModel).GetMethod("ConfirmPatchDialogAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
             .Invoke(vm, null)!;
-        Check(vm.TestPlanItems[0].Template.OldVersionDisplay == "未知" && !vm.CanRunTestPlan &&
-              vm.TestPlanStartBlockReason?.Contains("网关请求必填") == true,
-            "只应在实际下发前提示缺少网关请求字段。");
+        Check(vm.TestPlanItems[0].Template.OldVersionDisplay == "不限" && vm.CanRunTestPlan &&
+              vm.TestPlanStartBlockReason is null,
+            "只选正向全包时应允许开始队列。");
+        var forwardOnly = vm.TestPlanItems[0].Template;
         vm.ClearTestPlanCommand.Execute(null);
         foreach (var kind in new[] { OtaTestPlanExecutionKind.Forward, OtaTestPlanExecutionKind.Reverse, OtaTestPlanExecutionKind.Cycle })
         {
             vm.SelectedReverseUpgradePatch = kind == OtaTestPlanExecutionKind.Forward ? null
                 : vm.ReverseUpgradePatchChoices.Single(x => x.McuVersion16 == 0x0002);
-            if (kind == OtaTestPlanExecutionKind.Forward)
-            {
-                vm.OldVersion = "0.0.2";
-            }
             await (Task)typeof(MainWindowViewModel).GetMethod("AddTestPlanItemAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .Invoke(vm, [kind])!;
-            Check(vm.IsPatchDialogOpen && vm.PatchDialogMessage.Contains("0.0.1"),
+            var expectedTarget = kind == OtaTestPlanExecutionKind.Reverse ? "0.0.2" : "0.0.1";
+            Check(vm.IsPatchDialogOpen && vm.PatchDialogMessage.Contains(expectedTarget),
                 $"新版 MCU {kind} 任务未进入入队确认。");
             await (Task)typeof(MainWindowViewModel).GetMethod("ConfirmPatchDialogAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .Invoke(vm, null)!;
             var item = vm.TestPlanItems[^1];
-            Check(item.Template.UsesMcuVersion16 && item.Version.Contains("0.0.1") &&
+            Check(item.Template.UsesMcuVersion16 && item.Version.Contains(expectedTarget) &&
                   item.Name.Contains(item.Version, StringComparison.Ordinal),
                 "入队后丢失新版 MCU 的三段版本。");
         }
         Check(vm.TestPlanItems.Count == 3, "新版 MCU 未加入正向、反向和循环任务。");
         Check(vm.CanRunTestPlan && vm.TestPlanStartBlockVisibility == Visibility.Collapsed,
             "有效新版 MCU 版本不应被包格式拦截。");
-        var firstMcuItem = vm.TestPlanItems[0].Template;
-        await VerifyVersion16McuPreparationAsync(vm, firstMcuItem, firstMcuItem with { Id = Guid.NewGuid(), Order = 2 });
+        await VerifyVersion16McuPreparationAsync(vm, 1, 2, forwardOnly,
+            forwardOnly with { Id = Guid.NewGuid(), Order = 2, OldVersion = "1.0.0" },
+            vm.TestPlanItems[^1].Template);
         vm.ClearTestPlanCommand.Execute(null);
         Check(vm.TestPlanStartBlockVisibility == Visibility.Collapsed, "移除新版 MCU 任务后应清除不可执行提示。");
+        await VerifyMcuMajorVersionAsync(vm, root, Import);
         publishValidation.Invoke(vm, [version16Package]);
         var importFirmware = typeof(MainWindowViewModel).GetMethod("ImportFirmwareImageAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
         await (Task)importFirmware.Invoke(vm, [version16File, true])!;
@@ -372,7 +371,64 @@ static class Program
         Console.WriteLine("IPM 界面模型、正式镜像导入、版本对、三模式切换及持久化测试通过。");
     }
 
-    static async Task VerifyVersion16McuPreparationAsync(MainWindowViewModel vm, params OtaTestPlanItemTemplate[] items)
+    static async Task VerifyMcuMajorVersionAsync(MainWindowViewModel vm, string root, Func<string, Task> import)
+    {
+        var pairDirectory = Environment.GetEnvironmentVariable("IPM_MCU_VERSION16_PAIR_DIR");
+        async Task<PatchSelection> ImportVersionAsync(string version, ushort encoded)
+        {
+            var path = Path.Combine(root, $"ipm_mcu_v{version}.bin");
+            var bytes = string.IsNullOrWhiteSpace(pairDirectory)
+                ? McuImageFixture.Version16Package(encoded)
+                : await File.ReadAllBytesAsync(Directory.GetFiles(pairDirectory, $"ipm_mcu_v{version}_*.bin").Single());
+            await File.WriteAllBytesAsync(path, bytes);
+            await import(path);
+            return vm.UpgradePatchChoices.Single(x => x.McuVersion16 == encoded);
+        }
+
+        async Task AddAsync(OtaTestPlanExecutionKind kind, string expectedTarget)
+        {
+            await (Task)typeof(MainWindowViewModel).GetMethod("AddTestPlanItemAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(vm, [kind])!;
+            Check(vm.IsPatchDialogOpen && vm.PatchDialogMessage.Contains(expectedTarget),
+                $"MCU {kind} {expectedTarget} 未进入入队确认。");
+            await (Task)typeof(MainWindowViewModel).GetMethod("ConfirmPatchDialogAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(vm, null)!;
+            var template = vm.TestPlanItems[^1].Template;
+            Check(template.ExecutionKind == kind && template.OldVersionDisplay == "不限" &&
+                  template.NewVersionDisplay == expectedTarget && vm.CanRunTestPlan && vm.TestPlanStartBlockReason is null,
+                $"MCU {kind} {expectedTarget} 入队后被拦截或版本显示错误。{vm.TestPlanStartBlockReason}");
+        }
+
+        var forward = await ImportVersionAsync("1.0.1", 0x1001);
+        vm.SelectedUpgradePatch = forward;
+        vm.SelectedReverseUpgradePatch = null;
+        vm.TargetIdList = "10001";
+        await AddAsync(OtaTestPlanExecutionKind.Forward, "1.0.1");
+        Check(vm.TestPlanItems.Single().Template.ReversePatch is null, "正向升级不应依赖反向包。");
+        var reverse = await ImportVersionAsync("1.0.0", 0x1000);
+        vm.SelectedUpgradePatch = forward;
+        vm.SelectedReverseUpgradePatch = reverse;
+        await AddAsync(OtaTestPlanExecutionKind.Reverse, "1.0.0");
+        await AddAsync(OtaTestPlanExecutionKind.Cycle, "1.0.1");
+        var templates = vm.TestPlanItems.Select(x => x.Template).ToArray();
+        await VerifyVersion16McuPreparationAsync(vm, 4097, 4096, templates);
+        Check(OtaTestPlanVersionProjection.GetProjectedEndVersion(templates[0]) == 4097 &&
+              OtaTestPlanVersionProjection.GetProjectedEndVersion(templates[2] with { OldVersion = "" }) == 4096,
+            "单向和循环任务应以最后下发的 MCU 镜像确定结束版本。");
+        var previous = templates[0] with { OldVersion = "1.0.0" };
+        var planReport = new OtaTestPlanReport
+        {
+            Items = [new() { Template = previous }, new() { Template = previous, UsesAnyMcuSourceVersion = true }],
+        };
+        var html = await File.ReadAllTextAsync(await OtaTestPlanReportExporter.ExportHtmlAsync(planReport,
+            Path.Combine(root, "mcu-plan.html")));
+        Check(html.Contains("<td>1.0.0 to 1.0.1</td>") && html.Contains("<td>不限 to 1.0.1</td>"),
+            "重新执行旧模板时应显示不限，历史报告仍保留原始旧版本。");
+        vm.ClearTestPlanCommand.Execute(null);
+    }
+
+    static async Task VerifyVersion16McuPreparationAsync(MainWindowViewModel vm, ushort forwardVersion, ushort reverseVersion,
+        params OtaTestPlanItemTemplate[] items)
     {
         var item = items[0];
         var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -396,18 +452,28 @@ static class Program
             var plan = new OtaTestPlanTemplate { Mode = item.Mode, GatewayId = item.GatewayId, Items = items };
             var executor = (IOtaTestPlanItemExecutor)Activator.CreateInstance(executorType, [vm, plan])!;
             executorType.GetField("_sharedSnapshot", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(executor, snapshot);
-            var prepared = await executor.PreflightAsync(item, justInTime: false, CancellationToken.None);
-            Check(prepared.IsSuccess && prepared.PreparedItem is not null, "新版 MCU 队列预检未通过：" + prepared.Message);
-            var request = OtaMessageCodec.CreateUpgradeRequest(prepared.PreparedItem!.PrimaryTask, 1);
-            using var json = System.Text.Json.JsonDocument.Parse(request.JsonPayload);
-            var ota = json.RootElement.GetProperty("ota");
-            Check(ota.GetProperty("old_ver").GetInt32() == 2 && ota.GetProperty("new_ver").GetInt32() == 1 &&
-                  ota.GetProperty("dev_type").GetString() == "ex_mcu" && ota.GetProperty("type").GetInt32() == 0,
-                "新版 MCU 未按网关协议生成定向整包请求。");
-            foreach (var next in items.Skip(1))
+            static void VerifyRequest(OtaTask task, ushort expectedTarget)
             {
-                var nextPrepared = await executor.PreflightAsync(next, justInTime: false, CancellationToken.None);
-                Check(nextPrepared.IsSuccess, "完整包任务不应受前序版本推演阻挡：" + nextPrepared.Message);
+                var request = OtaMessageCodec.CreateUpgradeRequest(task, 1);
+                using var json = System.Text.Json.JsonDocument.Parse(request.JsonPayload);
+                var ota = json.RootElement.GetProperty("ota");
+                Check(json.RootElement.GetProperty("cmd").GetInt32() == 5 &&
+                      ota.GetProperty("old_ver").GetInt32() == 0 && ota.GetProperty("new_ver").GetInt32() == expectedTarget &&
+                      ota.GetProperty("dev_type").GetString() == "ex_mcu" && ota.GetProperty("type").GetInt32() == 0,
+                    $"MCU 全包请求应使用不限旧版本和完整的 16 位目标版本 {expectedTarget}。");
+            }
+            foreach (var next in items)
+            {
+                var result = await executor.PreflightAsync(next, justInTime: false, CancellationToken.None);
+                Check(result.IsSuccess && result.PreparedItem?.PrimaryTask.OldVersion == "0",
+                    "历史起始版本或前序任务不应阻挡 MCU 全包：" + result.Message);
+                var prepared = result.PreparedItem!;
+                VerifyRequest(prepared.PrimaryTask, next.ExecutionKind == OtaTestPlanExecutionKind.Reverse ? reverseVersion : forwardVersion);
+                if (next.ExecutionKind == OtaTestPlanExecutionKind.Cycle)
+                {
+                    Check(prepared.ReverseTask?.OldVersion == "0", "反向全包应使用不限起始版本。");
+                    VerifyRequest(prepared.ReverseTask!, reverseVersion);
+                }
             }
         }
         finally

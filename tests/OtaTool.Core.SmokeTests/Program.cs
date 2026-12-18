@@ -2462,6 +2462,16 @@ static async Task VerifyCycleRunnerAsync(string workspace)
     Assert(fixedDelays.Count == 3 && fixedDelays.All(delay => delay == TimeSpan.FromSeconds(3)),
         "固定循环间隔应只出现在相邻单次升级之间。");
 
+    var invalidLauncher = new StaticTaskLauncher(OtaTaskState.Succeeded);
+    var invalidResult = await fixedRunner.RunAsync(new OtaCycleDefinition(forward, forward, 1), invalidLauncher);
+    Assert(invalidResult.State == OtaTaskState.Failed && invalidLauncher.CallCount == 0,
+        "传统循环任务仍应拒绝不匹配的版本方向。");
+    var syncForward = new OtaTask { Mode = OtaMode.IPM, DeviceType = DeviceType.Sync, PackageKind = PackageKind.Patch, OldVersion = "0", NewVersion = "2" };
+    var syncReverse = new OtaTask { Mode = OtaMode.IPM, DeviceType = DeviceType.Sync, PackageKind = PackageKind.Patch, OldVersion = "0", NewVersion = "1" };
+    var invalidSync = await fixedRunner.RunAsync(new OtaCycleDefinition(syncForward, syncReverse, 1), invalidLauncher);
+    Assert(invalidSync.State == OtaTaskState.Failed && invalidLauncher.CallCount == 0,
+        "IPM 同步差分仍需严格匹配正反向版本。");
+
     var randomDelays = new List<TimeSpan>();
     var randomRunner = new OtaCycleRunner((delay, _) =>
     {

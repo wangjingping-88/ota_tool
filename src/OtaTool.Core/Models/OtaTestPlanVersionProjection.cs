@@ -19,23 +19,27 @@ public static class OtaTestPlanVersionProjection
             .LastOrDefault();
     }
 
-    public static byte GetProjectedEndVersion(OtaTestPlanItemTemplate item)
+    public static ushort GetProjectedEndVersion(OtaTestPlanItemTemplate item)
     {
         ArgumentNullException.ThrowIfNull(item);
+        if (item.UsesIpmFullImage)
+        {
+            var lastImage = item.ExecutionKind == OtaTestPlanExecutionKind.Cycle ? item.ReversePatch : item.ForwardPatch;
+            return lastImage?.GetIpmFullImageVersion(item.DeviceType)
+                ?? throw new InvalidOperationException($"任务“{item.Name}”的完整镜像目标版本无效。");
+        }
         var value = item.ExecutionKind == OtaTestPlanExecutionKind.Cycle
             ? item.OldVersion
             : item.NewVersion;
-        if (!TryParseGatewayVersion(item, value, out var version))
+        if (!TryParseSingleByteVersion(value, out var version))
         {
             throw new InvalidOperationException($"任务“{item.Name}”的结束版本无效。");
         }
         return version;
     }
 
-    public static bool TryParseGatewayVersion(OtaTestPlanItemTemplate item, string value, out byte version) =>
-        item.UsesMcuVersion16
-            ? McuAppImage.TryGetGatewayVersion(value, out version)
-            : byte.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out version);
+    public static bool TryParseSingleByteVersion(string value, out byte version) =>
+        byte.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out version) && version is >= 1 and <= 254;
 
     public static string BuildTargetScopeKey(OtaTestPlanItemTemplate item)
     {

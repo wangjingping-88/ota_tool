@@ -7,6 +7,9 @@ public sealed class OtaTestPlanItemReport
 {
     public OtaTestPlanItemTemplate Template { get; init; } = new();
 
+    // 记录执行时采用的策略，旧报告仍展示当时实际指定的起始版本。
+    public bool UsesAnyMcuSourceVersion { get; init; }
+
     public OtaTestPlanItemState State { get; set; } = OtaTestPlanItemState.NeedsReview;
 
     public DateTimeOffset? StartedAt { get; set; }
@@ -75,7 +78,7 @@ public static class OtaTestPlanReportExporter
                     : "—";
                 var targets = item.ResolvedTargets.Count == 0 ? "—" : string.Join("、", item.ResolvedTargets);
                 var children = item.ChildReportIds.Count == 0 ? "—" : string.Join("、", item.ChildReportIds);
-                return $"<tr><td>{index + 1}</td><td>{Html(item.Template.Name)}</td><td>{Html(item.Template.DeviceType.ToString())}</td><td>{Html(item.Template.ExecutionKind.ToString())}</td><td>{Html(item.Template.OldVersion)} to {Html(item.Template.NewVersion)}</td><td>{Html(targets)}</td><td>{Html(duration)}</td><td>{Html(children)}</td><td>{Html(item.State.ToString())}</td><td>{Html(item.Message)}</td></tr>";
+                return $"<tr><td>{index + 1}</td><td>{Html(item.Template.Name)}</td><td>{Html(item.Template.DeviceType.ToString())}</td><td>{Html(item.Template.ExecutionKind.ToString())}</td><td>{Html(item.UsesAnyMcuSourceVersion ? item.Template.OldVersionDisplay : item.Template.OldVersion)} to {Html(item.Template.NewVersion)}</td><td>{Html(targets)}</td><td>{Html(duration)}</td><td>{Html(children)}</td><td>{Html(item.State.ToString())}</td><td>{Html(item.Message)}</td></tr>";
             }));
         var html = $$"""
 <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>OTA 多任务测试计划报告</title>

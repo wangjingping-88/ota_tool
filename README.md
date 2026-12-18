@@ -45,3 +45,5 @@ dotnet run --project .\tests\OtaTool.Update.Tests\OtaTool.Update.Tests.csproj -c
 `v0.2.9` 汇总 v0.2.8 之后的本地改动：IPM MCU 使用 `IPMAPP01` 及统一镜像标识识别版本，烧录和 OTA 均使用完整 BIN；IPM WIoTa Patch 独立命名并绑定模式，MCU 完整镜像门限为 256 KiB。同时修复 MCU 慢速升级工具超时和同步广播预检误用在线目标规则，MQTT 心跳改为计数显示。见 [v0.2.9 变更说明](docs/releases/v0.2.9.md)、[IPM 模式升级说明](docs/IPM模式升级说明.md)和[镜像版本识别规则](docs/IPM镜像内嵌版本识别规则.md)。
 
 `v0.2.10` 适配 16 KiB UBoot 布局的 MCU 完整包，调整 IPM 同步差分上限、目标唤醒及终态确认，并改用轻量单 EXE 发布。 [v0.2.10 变更说明](docs/releases/v0.2.10.md)
+
+`v0.2.11` 支持 IPM MCU 的 16 位目标版本，取消全包的起始版本限制。只选正向包即可执行正向升级，循环任务按正反向镜像交替下发。升级到 `1.0.1` 需网关、同步端和 MCU APP 均支持 `old_ver=0` 和 16 位 MCU 版本。详见 [v0.2.11 发布说明](docs/releases/v0.2.11.md)。

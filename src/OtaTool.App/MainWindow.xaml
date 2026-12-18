@@ -434,8 +434,7 @@
                                 <StackPanel Margin="0,0,10,0"><TextBlock Style="{StaticResource FieldLabel}" Text="升级类型" /><ComboBox ItemsSource="{Binding TaskTypes}" SelectedItem="{Binding SelectedTaskType}" Margin="0,6,0,0" /></StackPanel>
                                 <StackPanel Grid.Column="1" Margin="0,0,10,0">
                                     <TextBlock Style="{StaticResource FieldLabel}" Text="旧版本" />
-                                    <Border Margin="0,6,0,0" Style="{StaticResource ReadOnlyValue}" ToolTip="由所选 Patch 自动识别" Visibility="{Binding ReadOnlyOldVersionVisibility}"><TextBlock VerticalAlignment="Center" Text="{Binding OldVersionDisplay, Mode=OneWay}" /></Border>
-                                    <TextBox Margin="0,6,0,0" Visibility="{Binding McuOldVersionInputVisibility}" Text="{Binding OldVersion, UpdateSourceTrigger=PropertyChanged}" ToolTip="填写目标 MCU 当前运行的版本，例如 0.0.2" />
+                                    <Border Margin="0,6,0,0" Style="{StaticResource ReadOnlyValue}"><TextBlock VerticalAlignment="Center" Text="{Binding OldVersionDisplay, Mode=OneWay}" /></Border>
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
                                     <TextBlock Style="{StaticResource FieldLabel}" Text="新版本" />

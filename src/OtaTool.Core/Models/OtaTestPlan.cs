@@ -77,6 +77,13 @@ public sealed record OtaTestPlanPatchReference
     public ushort? McuVersion16 { get; init; }
     public PackageKind PackageKind { get; init; }
     public DeviceType? PackageTarget { get; init; }
+
+    public ushort? GetIpmFullImageVersion(DeviceType deviceType) => deviceType switch
+    {
+        DeviceType.Mcu when McuVersion16 is > 0 => McuVersion16,
+        DeviceType.Gateway or DeviceType.Mcu when McuVersion16 is null && FullImageTargetVersion is >= 1 and <= 254 => FullImageTargetVersion,
+        _ => null,
+    };
 }
 
 public sealed record OtaTestPlanItemTemplate
@@ -111,8 +118,8 @@ public sealed record OtaTestPlanItemTemplate
         DeviceType is DeviceType.Mcu or DeviceType.Gateway;
 
     [JsonIgnore]
-    public string OldVersionDisplay => UsesMcuVersion16
-        ? string.IsNullOrWhiteSpace(OldVersion) ? "未知" : OldVersion
+    public string OldVersionDisplay => UsesIpmFullImage && DeviceType == DeviceType.Mcu
+        ? "不限"
         : ProtocolVersionFormatter.FormatRaw(OldVersion);
 
     [JsonIgnore]

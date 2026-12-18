@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 
 namespace OtaTool.Core.Models;
@@ -8,14 +9,19 @@ public sealed record McuAppImage(ushort Version, string? DeviceId, ushort? Hardw
 {
     public static string FormatVersion16(ushort version) => $"v{version >> 12}.{(version >> 8) & 0xF}.{version & 0xFF}";
 
-    public static bool TryGetGatewayVersion(string? version, out byte value)
+    public static bool TryGetGatewayVersion(string? version, out ushort value)
     {
         value = 0;
-        var parts = version?.Trim().TrimStart('v').Split('.');
-        return parts is ["0", "0", var revision] &&
-            byte.TryParse(revision, System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out value) &&
-            value is >= 1 and <= 254;
+        var text = version?.Trim();
+        if (text?.StartsWith('v') == true) text = text[1..];
+        if (text?.Split('.') is not [var majorText, var minorText, var revisionText] ||
+            !byte.TryParse(majorText, NumberStyles.None, CultureInfo.InvariantCulture, out var major) || major > 15 ||
+            !byte.TryParse(minorText, NumberStyles.None, CultureInfo.InvariantCulture, out var minor) || minor > 15 ||
+            !byte.TryParse(revisionText, NumberStyles.None, CultureInfo.InvariantCulture, out var revision))
+            return false;
+
+        value = (ushort)((major << 12) | (minor << 8) | revision);
+        return value != 0;
     }
 }
 

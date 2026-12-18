@@ -4,6 +4,7 @@ using OtaTool.Core.Models;
 using OtaTool.Core.Protocols;
 using OtaTool.Core.Execution;
 using OtaTool.Core.Settings;
+using OtaTool.Core.Reports;
 using OtaTool.Core.Diff;
 
 static class IpmTests
@@ -107,9 +108,10 @@ static class IpmTests
         await File.WriteAllTextAsync(IpmPackageMetadata.SidecarPath(file), JsonSerializer.Serialize(metadata));
         OtaTask TaskFor(DeviceType type = DeviceType.Mcu, TargetScope scope = TargetScope.SpecifiedIds,
             string[]? ids = null, PackageKind kind = PackageKind.FullImage, int? nodeType = null,
-            string? packagePath = null, IpmPackageMetadata? packageMetadata = null) => new()
+            string? packagePath = null, IpmPackageMetadata? packageMetadata = null,
+            string oldVersion = "1", string newVersion = "2") => new()
         {
-            Mode = OtaMode.IPM, DeviceType = type, GatewayId = "123456", OldVersion = "1", NewVersion = "2",
+            Mode = OtaMode.IPM, DeviceType = type, GatewayId = "123456", OldVersion = oldVersion, NewVersion = newVersion,
             Target = new OtaTaskTarget(scope, ids ?? ["10001", "10002"]), PackageKind = kind,
             PatchPath = packagePath ?? file, PatchUrl = "http://127.0.0.1:8080/ipm_mcu.bin",
             PatchMd5 = (packageMetadata ?? metadata).Md5,
@@ -137,9 +139,24 @@ static class IpmTests
         metadata = await IpmPackageMetadata.CreateAsync(file, DeviceType.Mcu, PackageKind.FullImage, 2, IpmPackageMetadata.FirmwareAddress);
         var task = TaskFor();
         Check(OtaTaskValidator.Validate(task, profile).IsValid, "合法 MCU 包未通过。");
+        var anySource = TaskFor(oldVersion: "0");
+        Check(OtaTaskValidator.Validate(anySource, profile).IsValid, "MCU 全包应允许旧版本不限。");
+        using (var payload = JsonDocument.Parse(OtaMessageCodec.CreateUpgradeRequest(anySource, 1).JsonPayload))
+            Check(payload.RootElement.GetProperty("ota").GetProperty("old_ver").GetByte() == 0, "MCU 全包未编码不限起始版本。");
+        const string anySourceFinal = """{"cmd":6,"old_ver":0,"new_ver":2,"dev_type":"ex_mcu","prompt":"upgrade process has end!"}""";
+        Check(OtaMessageCodec.TryParseGatewayFinalResult(anySourceFinal, out var anySourceResult) && anySourceResult?.OldVersion == 0 &&
+              !OtaMessageCodec.TryParseGatewayFinalResult(anySourceFinal.Replace("ex_mcu", "iote"), out _),
+            "只有 MCU 结果支持 old_ver=0。");
+        static string FinalResult(string deviceType, int oldVersion, int newVersion) =>
+            JsonSerializer.Serialize(new { cmd = 6, old_ver = oldVersion, new_ver = newVersion, dev_type = deviceType, prompt = "upgrade process has end!" });
+        Check(OtaMessageCodec.TryParseGatewayFinalResult(FinalResult("ex_mcu", 0, 4097), out var mcuFinal) &&
+              mcuFinal is { OldVersion: 0, NewVersion: 4097, IsSuccess: true } &&
+              !OtaMessageCodec.TryParseGatewayFinalResult(FinalResult("ex_mcu", 0, 65536), out _),
+            "MCU cmd=6 必须保留 16 位目标版本并拒绝溢出。");
         foreach (var invalid in new[] { TaskFor(ids: []), TaskFor(ids: ["1", "01"]), TaskFor(ids: ["0"]),
             TaskFor(ids: ["abc"]), TaskFor(ids: Enumerable.Range(1, 17).Select(x => x.ToString()).ToArray()),
             TaskFor(scope: TargetScope.Broadcast, ids: []), TaskFor(kind: PackageKind.Patch), TaskFor(nodeType: 2),
+            TaskFor(oldVersion: "0", newVersion: "65536"),
             TaskFor(type: DeviceType.Async), TaskFor(type: DeviceType.Node) })
         {
             Check(!OtaTaskValidator.Validate(invalid, profile).IsValid, "非法任务未被拒绝。");
@@ -157,8 +174,23 @@ static class IpmTests
         }
         foreach (var type in new[] { DeviceType.Gateway, DeviceType.Sync })
         {
+            var kind = type == DeviceType.Sync ? PackageKind.Patch : PackageKind.FullImage;
+            foreach (var (oldVersion, newVersion) in new[] { (0, 2), (1, 255), (1, 4097), (255, 2), (4097, 2) })
+            {
+                var invalid = TaskFor(type, TargetScope.Broadcast, [], kind,
+                    oldVersion: oldVersion.ToString(), newVersion: newVersion.ToString());
+                var message = FinalResult(OtaMessageCodec.ToProtocolDeviceType(type), oldVersion, newVersion);
+                Check(!OtaMessageCodec.TryParseGatewayFinalResult(message, out _),
+                    $"{type} cmd=6 不应接受版本 {oldVersion} → {newVersion}。");
+                try
+                {
+                    _ = OtaMessageCodec.CreateUpgradeRequest(invalid, 2);
+                    throw new Exception($"{type} 请求不应接受版本 {oldVersion} → {newVersion}。");
+                }
+                catch (InvalidOperationException) { }
+            }
             using var payload = JsonDocument.Parse(OtaMessageCodec.CreateUpgradeRequest(TaskFor(type,
-                TargetScope.Broadcast, [], type == DeviceType.Sync ? PackageKind.Patch : PackageKind.FullImage), 2).JsonPayload);
+                TargetScope.Broadcast, [], kind), 2).JsonPayload);
             var ota = payload.RootElement.GetProperty("ota");
             Check(!ota.TryGetProperty("targets", out _), "广播或网关不应携带目标。");
             Check(ota.GetProperty("type").GetInt32() == (type == DeviceType.Sync ? 1 : 0), "包类型错误。");
@@ -179,6 +211,26 @@ static class IpmTests
         await File.WriteAllBytesAsync(file, new byte[32]);
         Check(!OtaTaskValidator.Validate(task, profile).IsValid, "已替换镜像未被哈希校验拒绝。");
         await File.WriteAllBytesAsync(file, valid);
+
+        async Task<OtaTask> FullImageTaskAsync(ushort version)
+        {
+            var path = Path.Combine(root, $"ipm_mcu_{version}.bin");
+            await File.WriteAllBytesAsync(path, McuImageFixture.Version16Package(version));
+            var package = await IpmPackageMetadata.CreateAsync(path, DeviceType.Mcu,
+                PackageKind.FullImage, version, IpmPackageMetadata.FirmwareAddress);
+            return TaskFor(packagePath: path, packageMetadata: package, oldVersion: "0", newVersion: version.ToString());
+        }
+        await VerifyMcuFullImageCycleAsync(anySource, await FullImageTaskAsync(1), profile);
+        var mcu101 = await FullImageTaskAsync(0x1001);
+        var mcu100 = await FullImageTaskAsync(0x1000);
+        var truncated = TaskFor(packagePath: mcu101.PatchPath, packageMetadata: mcu101.PackageMetadata,
+            oldVersion: "0", newVersion: "1");
+        Check(!OtaTaskValidator.Validate(truncated, profile).IsValid, "1.0.1 镜像不能以截断后的 0.0.1 为目标。");
+        await VerifyMcuFullImageCycleAsync(mcu101, mcu100, profile);
+        var report = new OtaReport { Task = mcu101 };
+        var reportPath = await OtaReportExporter.ExportHtmlAsync(report, Path.Combine(root, "mcu16.html"));
+        Check(report.VersionDisplay == "不限 → v1.0.1" && (await File.ReadAllTextAsync(reportPath)).Contains(report.VersionDisplay),
+            "单任务报告应显示 16 位版本和不限起始版本。");
 
         // 无 cmd=10：直接查询；先超时、再明确不存在，重发保持同序号同参数。
         var transport = new FakeMqttTransport();
@@ -294,6 +346,71 @@ static class IpmTests
         Console.WriteLine("IPM 完整镜像、协议约束、受理重试、状态隔离与工作区测试通过。");
     }
 
+    private static async Task VerifyMcuFullImageCycleAsync(
+        OtaTask forward, OtaTask reverse, IpmProtocolProfile profile)
+    {
+        var transport = new FakeMqttTransport();
+        var versions = new List<ushort>();
+        var taskSequences = new List<int>();
+        transport.OnPublished = message =>
+        {
+            using var document = JsonDocument.Parse(message.GetPayloadAsUtf8());
+            var json = document.RootElement;
+            if (json.GetProperty("cmd").GetInt32() == 5)
+            {
+                var ota = json.GetProperty("ota");
+                Check(ota.GetProperty("old_ver").GetByte() == 0, "循环每个方向都必须使用不限旧版本。");
+                versions.Add(ota.GetProperty("new_ver").GetUInt16());
+                taskSequences.Add(int.Parse(message.Topic.Split('/')[^1]));
+                var topic = $"ucchip/up/sgw/123456/{taskSequences[^1]}";
+                var hint = JsonSerializer.Serialize(new
+                {
+                    cmd = 6, dev_type = "ex_mcu", old_ver = 0, new_ver = versions[^1], prompt = "upgrade process has end!",
+                });
+                transport.Inject(topic, hint);
+            }
+            else if (json.GetProperty("cmd").GetInt32() == 8)
+            {
+                var query = json.GetProperty("ota_status");
+                var querySequence = query.GetProperty("query_seq").GetInt32();
+                var taskSequence = query.GetProperty("task_seq").GetInt32();
+                var status = JsonSerializer.Serialize(new
+                {
+                    cmd = 9,
+                    ota_status = new
+                    {
+                        query_seq = querySequence,
+                        task_seq = taskSequence,
+                        session_id = 100 + taskSequence,
+                        result = "OK",
+                        status = "SUCCESS",
+                        stage = "FINISHED",
+                    },
+                });
+                transport.Inject($"ucchip/up/sgw/123456/{querySequence}", status);
+            }
+            return Task.CompletedTask;
+        };
+        await using var runner = new OtaTaskRunner(transport, profile, new InMemoryTaskSequenceStore(),
+            pollingOptions: new(TimeSpan.Zero, TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(10),
+                TimeSpan.FromMilliseconds(100)));
+        var matchedHints = new List<ushort>();
+        runner.Updated += (_, update) =>
+        {
+            if (update.FinalResult is { } hint && update.State == OtaTaskState.Running)
+                matchedHints.Add(hint.NewVersion);
+        };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var cycle = new OtaCycleRunner();
+        var result = await cycle.RunAsync(new OtaCycleDefinition(forward, reverse, 2), runner, timeout.Token);
+        var forwardVersion = forward.PackageMetadata!.Version;
+        var reverseVersion = reverse.PackageMetadata!.Version;
+        Check(result.State == OtaTaskState.Succeeded &&
+              versions.SequenceEqual(new[] { forwardVersion, reverseVersion, forwardVersion, reverseVersion }) &&
+              matchedHints.SequenceEqual(versions) && taskSequences.Distinct().Count() == 4,
+            "IPM MCU 全包必须实际按两个目标镜像连续完成两轮下发和终态确认：" + result.Message);
+    }
+
     private static async Task CheckVersion16McuAsync(string root)
     {
         var path = Path.Combine(root, "renamed-mcu.bin");
@@ -308,9 +425,12 @@ static class IpmTests
             0x1203, IpmPackageMetadata.FirmwareAddress);
         Check(metadata.UsesMcuVersion16 && IpmPackageMetadata.ValidateForCatalog(path) == metadata,
             "新版 MCU 的导入记录未保留版本格式。");
-        Check(!McuAppImage.TryGetGatewayVersion("1.2.3", out _) &&
-            McuAppImage.TryGetGatewayVersion("0.0.1", out var gatewayVersion) && gatewayVersion == 1,
-            "新版 MCU 版本转换不能截断高位。");
+        foreach (var (text, expected) in new[] { ("0.0.1", 1), ("0.0.255", 255), ("1.0.0", 4096),
+                     ("1.0.1", 4097), ("1.2.3", 0x1203), ("15.15.255", 65535) })
+            Check(McuAppImage.TryGetGatewayVersion(text, out var gatewayVersion) && gatewayVersion == expected,
+                $"新版 MCU 版本 {text} 未完整转换为 {expected}。");
+        foreach (var text in new[] { "0.0.0", "16.0.0", "0.16.0", "0.0.256", "1.2" })
+            Check(!McuAppImage.TryGetGatewayVersion(text, out _), $"非法 MCU 版本 {text} 未拒绝。");
 
         foreach (var offset in new[] { 0x1C, 0x401C, 0x4018, 0x4060 })
         {
@@ -326,7 +446,10 @@ static class IpmTests
         if (!string.IsNullOrWhiteSpace(localPackage))
         {
             var actual = await FirmwareIdentityReader.ReadAsync(localPackage, mode: OtaMode.IPM);
-            Check(actual.DeviceType == FirmwareDeviceType.Mcu && actual.VersionText == "v0.0.1",
+            var packageBytes = await File.ReadAllBytesAsync(localPackage);
+            var ipmaVersion = BinaryPrimitives.ReadUInt32LittleEndian(packageBytes.AsSpan(0x4014));
+            Check(actual.DeviceType == FirmwareDeviceType.Mcu && actual.McuVersion16 == ipmaVersion &&
+                McuAppImage.TryGetGatewayVersion(actual.VersionText, out var version) && version == ipmaVersion,
                 "固件打包脚本产出的新版 MCU 未正确识别。");
         }
     }

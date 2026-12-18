@@ -656,8 +656,6 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             OnPropertyChanged(nameof(SelectedUpgradePatchSummary));
             OnPropertyChanged(nameof(OldVersionDisplay));
             OnPropertyChanged(nameof(NewVersionDisplay));
-            OnPropertyChanged(nameof(McuOldVersionInputVisibility));
-            OnPropertyChanged(nameof(ReadOnlyOldVersionVisibility));
             OnPropertyChanged(nameof(SelectedHttpPatchUrl));
             OnPropertyChanged(nameof(ReverseUpgradePatchChoices));
             OnPropertyChanged(nameof(CanStartForwardUpgrade));
@@ -782,7 +780,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         {
             if (SelectedReverseUpgradePatch?.McuVersion16 is { } source)
                 OldVersion = McuAppImage.FormatVersion16(source).TrimStart('v');
-            else if (!McuAppImage.TryGetGatewayVersion(OldVersion, out _))
+            else
                 OldVersion = string.Empty;
             NewVersion = forwardImage.McuVersion16 is { } target
                 ? McuAppImage.FormatVersion16(target).TrimStart('v')
@@ -817,9 +815,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
     private string BuildGatewayImagePairStatus()
     {
         if (HasVersion16McuSelection)
-            return string.IsNullOrWhiteSpace(OldVersion)
-                ? "请输入设备当前 MCU 版本，或选择对应的反向完整包。"
-                : $"已配置 MCU 版本 {OldVersionDisplay} → {NewVersionDisplay}。";
+            return $"MCU 全包目标版本为 {NewVersionDisplay}。反向或循环升级请选择反向完整包。";
 
         if (SelectedUpgradePatch?.OtaDeviceType == DeviceType.Mcu)
         {
@@ -864,8 +860,6 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
                     ApplyGatewayImagePairVersions();
                     OnPropertyChanged(nameof(OldVersionDisplay));
                     OnPropertyChanged(nameof(NewVersionDisplay));
-                    OnPropertyChanged(nameof(McuOldVersionInputVisibility));
-                    OnPropertyChanged(nameof(ReadOnlyOldVersionVisibility));
                     OnPropertyChanged(nameof(SelectedUpgradePatchSummary));
                     OnPropertyChanged(nameof(CanStartForwardUpgrade));
                     OnPropertyChanged(nameof(CanStartReverseUpgrade));
@@ -877,8 +871,6 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             if (!SetProperty(ref _selectedReverseUpgradePatch, value)) return;
             OnPropertyChanged(nameof(OldVersionDisplay));
             OnPropertyChanged(nameof(NewVersionDisplay));
-            OnPropertyChanged(nameof(McuOldVersionInputVisibility));
-            OnPropertyChanged(nameof(ReadOnlyOldVersionVisibility));
             if (value is null && IsIpm && SelectedTaskType == McuTaskType) OldVersion = string.Empty;
             OnPropertyChanged(nameof(SelectedUpgradePatchSummary));
             OnPropertyChanged(nameof(CanStartForwardUpgrade));
@@ -1243,14 +1235,8 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         IsIpm && SelectedTaskType == McuTaskType &&
         (SelectedUpgradePatch?.McuVersion16 is not null || SelectedReverseUpgradePatch?.McuVersion16 is not null);
 
-    public Visibility McuOldVersionInputVisibility => HasVersion16McuSelection && SelectedReverseUpgradePatch is null
-        ? Visibility.Visible : Visibility.Collapsed;
-
-    public Visibility ReadOnlyOldVersionVisibility => McuOldVersionInputVisibility == Visibility.Visible
-        ? Visibility.Collapsed : Visibility.Visible;
-
-    public string OldVersionDisplay => HasVersion16McuSelection
-        ? string.IsNullOrWhiteSpace(OldVersion) ? "未知" : OldVersion
+    public string OldVersionDisplay => IsIpm && SelectedTaskType == McuTaskType
+        ? "不限"
         : ProtocolVersionFormatter.FormatRaw(OldVersion);
 
     public string NewVersionDisplay => HasVersion16McuSelection
@@ -2816,11 +2802,6 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             string.Equals(item.FilePath, workspace.SelectedUpgradePatchPath, StringComparison.OrdinalIgnoreCase));
         SelectedReverseUpgradePatch = UpgradePatchChoices.FirstOrDefault(item =>
             string.Equals(item.FilePath, workspace.SelectedReverseUpgradePatchPath, StringComparison.OrdinalIgnoreCase));
-        if (McuOldVersionInputVisibility == Visibility.Visible &&
-            McuAppImage.TryGetGatewayVersion(workspace.OldVersion, out _))
-        {
-            OldVersion = workspace.OldVersion;
-        }
         var state = CurrentUpgradeUiState;
         _taskStatusMessage = state.TaskStatusMessage;
         OnPropertyChanged(nameof(TaskStatusMessage));
@@ -3953,7 +3934,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
     private static string FormatUpgradeVersionDirection(OtaTask task)
         => task.PackageMetadata?.UsesMcuVersion16 == true
-            ? $"v0.0.{task.OldVersion} → v0.0.{task.NewVersion}"
+            ? ProtocolVersionFormatter.FormatMcuDirection(task)
             : FormatUpgradeVersionDirection(task.OldVersion, task.NewVersion);
 
     private static string FormatNodeRetryPolicy(int retryCount)
@@ -7555,10 +7536,6 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             SelectedReverseUpgradePatch = UpgradePatchChoices.FirstOrDefault(patch =>
                 string.Equals(patch.FilePath, template.ForwardPatch.FilePath, StringComparison.OrdinalIgnoreCase));
         }
-        else if (template.UsesMcuVersion16 && McuOldVersionInputVisibility == Visibility.Visible)
-        {
-            OldVersion = template.OldVersion;
-        }
         CycleRounds = template.CycleRounds;
         if (template.CycleInterval is { } interval)
         {
@@ -7667,7 +7644,11 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             Plan = plan,
             FinalState = OtaTestPlanState.Preflighting,
             Items = plan.Items.OrderBy(item => item.Order)
-                .Select(item => new OtaTestPlanItemReport { Template = item })
+                .Select(item => new OtaTestPlanItemReport
+                {
+                    Template = item,
+                    UsesAnyMcuSourceVersion = item.UsesIpmFullImage && item.DeviceType == DeviceType.Mcu,
+                })
                 .ToList(),
         };
         _activeTestPlanReport = planReport;
@@ -7946,7 +7927,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             ? sourcePatch?.FullImageVersionText?.TrimStart('v') ?? OldVersion.Trim()
             : kind == OtaTestPlanExecutionKind.Reverse ? NewVersion : OldVersion;
         if (usesIpmFullImage && deviceType == DeviceType.Mcu && sourcePatch is null)
-            oldVersion = OldVersion.Trim();
+            oldVersion = string.Empty;
         var newVersion = usesIpmFullImage
             ? primaryPatch.McuVersion16 is { } imageVersion
                 ? McuAppImage.FormatVersion16(imageVersion).TrimStart('v')
@@ -8012,7 +7993,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             if (projectedVersion != oldVersionByte)
             {
                 throw new InvalidOperationException(
-                    $"前序任务“{previous.Name}”完成后预计版本 {ProtocolVersionFormatter.FormatWithPrefix(projectedVersion)}，" +
+                    $"前序任务“{previous.Name}”完成后预计版本 {ProtocolVersionFormatter.FormatWithPrefix(checked((byte)projectedVersion))}，" +
                     $"当前任务要求起始版本 {ProtocolVersionFormatter.FormatWithPrefix(oldVersionByte)}。");
             }
         }
@@ -8476,22 +8457,12 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
     private static string? GetTestPlanVersionError(OtaTestPlanItemTemplate item)
     {
         if (!item.UsesIpmFullImage) return null;
-        if (!TryGetFullImageGatewayVersion(item.ForwardPatch, out var target) ||
-            (item.ReversePatch is { } reverse && !TryGetFullImageGatewayVersion(reverse, out _)))
-            return $"任务“{item.Name}”的目标版本超出网关请求字段的 1～254 范围。";
-        if (item.DeviceType == DeviceType.Gateway) return null;
-        if (!OtaTestPlanVersionProjection.TryParseGatewayVersion(item, item.OldVersion, out var source) || source is < 1 or > 254)
-            return $"任务“{item.Name}”缺少网关请求必填的旧版本。请选择对应的反向包，或填写设备当前 MCU 版本后重新入队。";
-        return source == target
-            ? $"任务“{item.Name}”的新旧版本相同，当前网关会拒绝该请求。"
-            : null;
-    }
-
-    private static bool TryGetFullImageGatewayVersion(OtaTestPlanPatchReference reference, out byte version)
-    {
-        var value = reference.McuVersion16 ?? reference.FullImageTargetVersion;
-        version = value is >= 1 and <= 254 ? (byte)value.Value : (byte)0;
-        return version != 0;
+        if (item.ForwardPatch.GetIpmFullImageVersion(item.DeviceType) is null ||
+            (item.ReversePatch is { } reverse && reverse.GetIpmFullImageVersion(item.DeviceType) is null))
+            return item.DeviceType == DeviceType.Mcu
+                ? $"任务“{item.Name}”缺少有效的 16 位 MCU 目标版本，请核对完整包的 APP 镜像头。"
+                : $"任务“{item.Name}”的网关目标版本应为 1～254。";
+        return null;
     }
 
     private async Task<PlanDiscoverySnapshot> DiscoverTestPlanSnapshotAsync(
@@ -8573,8 +8544,8 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         var newVersion = item.NewVersion;
         if (item.UsesIpmFullImage)
         {
-            if (!TryGetFullImageGatewayVersion(item.ForwardPatch, out var targetVersion))
-                throw new InvalidOperationException("完整包目标版本超出网关请求字段的 1～254 范围。");
+            var targetVersion = item.ForwardPatch.GetIpmFullImageVersion(item.DeviceType)
+                ?? throw new InvalidOperationException("完整包目标版本无效。");
             newVersion = targetVersion.ToString(System.Globalization.CultureInfo.InvariantCulture);
             if (item.DeviceType == DeviceType.Gateway)
             {
@@ -8585,7 +8556,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             }
             else
             {
-                oldVersion = GetGatewayVersionText(item, oldVersion);
+                oldVersion = IpmProtocolProfile.AnyMcuSourceVersion.ToString(System.Globalization.CultureInfo.InvariantCulture);
             }
         }
         ValidatePlanPatchDirection(item, item.ForwardPatch, primaryPatch.Manifest, primaryPatch.FullImageIdentity, oldVersion, newVersion);
@@ -8604,13 +8575,13 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             var reverseVersion = oldVersion;
             if (item.UsesIpmFullImage)
             {
-                if (!TryGetFullImageGatewayVersion(item.ReversePatch, out var targetVersion))
-                    throw new InvalidOperationException("反向完整包版本超出网关请求字段的 1～254 范围。");
+                var targetVersion = item.ReversePatch.GetIpmFullImageVersion(item.DeviceType)
+                    ?? throw new InvalidOperationException("反向完整包目标版本无效。");
                 reverseVersion = targetVersion.ToString(System.Globalization.CultureInfo.InvariantCulture);
             }
             ValidatePlanPatchDirection(item, item.ReversePatch, reversePatch.Manifest, reversePatch.FullImageIdentity, newVersion, reverseVersion);
             reverseTask = CreatePreparedOtaTask(item, resolved, reversePatch,
-                newVersion, reverseVersion);
+                item.DeviceType == DeviceType.Mcu ? oldVersion : newVersion, reverseVersion);
         }
         var profile = OtaProtocolProfiles.Create(item.Mode);
         var validation = OtaTaskValidator.Validate(primaryTask, profile);
@@ -8626,7 +8597,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
     private PreparedPlanTargets ResolveTestPlanTargets(OtaTestPlanItemTemplate item, PlanDiscoverySnapshot snapshot)
     {
         byte expectedVersion = 0;
-        if (!item.UsesIpmFullImage && !OtaTestPlanVersionProjection.TryParseGatewayVersion(item, item.OldVersion, out expectedVersion))
+        if (!item.UsesIpmFullImage && !OtaTestPlanVersionProjection.TryParseSingleByteVersion(item.OldVersion, out expectedVersion))
         {
             throw new InvalidOperationException("任务起始版本无效。 ");
         }
@@ -8863,8 +8834,8 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
                 throw new InvalidDataException("队列完整包的类型或哈希与 IPM 清单不一致。");
             return;
         }
-        if (!OtaTestPlanVersionProjection.TryParseGatewayVersion(item, oldVersion, out var oldByte) ||
-            !OtaTestPlanVersionProjection.TryParseGatewayVersion(item, newVersion, out var newByte))
+        if (!OtaTestPlanVersionProjection.TryParseSingleByteVersion(oldVersion, out var oldByte) ||
+            !OtaTestPlanVersionProjection.TryParseSingleByteVersion(newVersion, out var newByte))
         {
             throw new InvalidOperationException("任务版本方向无效。");
         }
@@ -8908,11 +8879,6 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    private static string GetGatewayVersionText(OtaTestPlanItemTemplate item, string text) =>
-        OtaTestPlanVersionProjection.TryParseGatewayVersion(item, text, out var version)
-            ? version.ToString(System.Globalization.CultureInfo.InvariantCulture)
-            : throw new InvalidOperationException("任务版本超出网关协议范围。");
-
     private async Task<OtaTestPlanOperationResult> ExecutePreparedTestPlanItemAsync(
         OtaTestPlanPreparedItem prepared,
         CancellationToken cancellationToken)
@@ -8953,7 +8919,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             {
                 var task = update.IsForward ? prepared.PrimaryTask : prepared.ReverseTask;
                 UpgradeRunModeText = $"计划 {prepared.Template.Order}/{TestPlanItems.Count} · 循环 {update.Round}/{prepared.Template.CycleRounds} · {FormatUpgradeVersionDirection(task)}";
-                UpgradeRunProgressText = $"{prepared.Template.Name} · {(update.IsForward ? "正向" : "反向")} {task.OldVersion} to {task.NewVersion}";
+                UpgradeRunProgressText = $"{prepared.Template.Name} · {(update.IsForward ? "正向" : "反向")} {FormatUpgradeVersionDirection(task)}";
             });
             cycle.Updated += (_, update) =>
             {
@@ -9122,7 +9088,10 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
                 }
             }
             UpgradeRunModeText = item is not null && update.State is OtaTestPlanItemState.Running or OtaTestPlanItemState.Verifying
-                ? $"任务队列 {update.Index}/{update.Total} · {FormatUpgradeVersionDirection(item.Template.OldVersion, item.Template.NewVersion)}"
+                ? $"任务队列 {update.Index}/{update.Total} · " +
+                  (item.Template.UsesMcuVersion16
+                      ? $"{item.Template.OldVersionDisplay} → {item.Template.NewVersionDisplay}"
+                      : FormatUpgradeVersionDirection(item.Template.OldVersion, item.Template.NewVersion))
                 : $"任务队列 {update.Index}/{update.Total}";
             UpgradeRunProgressText = $"{item?.Name ?? "任务"} · {update.Message}";
             OnPropertyChanged(nameof(TestPlanProgressSummary));
@@ -9183,7 +9152,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
                     }
                     else
                     {
-                        if (!OtaTestPlanVersionProjection.TryParseGatewayVersion(item, item.OldVersion, out var expectedVersion))
+                        if (!OtaTestPlanVersionProjection.TryParseSingleByteVersion(item.OldVersion, out var expectedVersion))
                             throw new InvalidOperationException($"任务“{item.Name}”的起始版本无效。");
                         if (projectedState.Version != expectedVersion)
                             throw new InvalidOperationException(
@@ -9199,7 +9168,8 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
                     cancellationToken,
                     projectedTargets,
                     projectedGatewayVersion);
-                if (!justInTime)
+                // MCU 全包按固定 ID 下发，每次重新解析目标，不参与单字节版本推演。
+                if (!justInTime && !(item.UsesIpmFullImage && item.DeviceType == DeviceType.Mcu))
                 {
                     _wholePlanProjectedTargets[scopeKey] = new WholePlanProjectedTargetState(
                         byte.Parse((prepared.ReverseTask ?? prepared.PrimaryTask).NewVersion,
@@ -9717,7 +9687,7 @@ public sealed class ReportListItem
 
     public string Version => PlanReport is not null
         ? $"成功 {PlanReport.SucceededCount} / 失败 {PlanReport.FailedCount} / 跳过 {PlanReport.SkippedCount}"
-        : $"{Report!.Task.OldVersion} → {Report.Task.NewVersion}";
+        : Report!.VersionDisplay;
 
     public string Duration => (Report?.FinishedAt ?? PlanReport!.FinishedAt) is { } finishedAt
         ? $"{Math.Max(0, (finishedAt - StartedAtValue).TotalSeconds):N1} 秒"

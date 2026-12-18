@@ -1,19 +1,29 @@
 # IPM 模式升级说明
 
-更新日期：2026-12-15。
+更新日期：2026-12-18。
 
 ## MCU 空口升级
 
 在 PATCH 中心导入合并后的 `mcu.bin`。当前 MCU 空口升级使用前 16 KiB 为 UBoot 的完整包。工具读取 `0x4010` 的 `IPMA` 头识别 APP 三段版本，并在执行前核对目标版本与镜像头。最大长度为 256 KiB，APP 段最多 240 KiB。旧 32 KiB 布局仅保留历史格式识别，不进入当前空口升级。[镜像内嵌版本识别规则](IPM镜像内嵌版本识别规则.md)
 
 1. 连接 MQTT，订阅目标网关，选择「倾角定位-MCU升级」。
-2. 选择正向完整包。若没有反向包，填写目标 MCU 当前实装版本供网关请求使用。当前协议用整数表示 `0.0.1` 至 `0.0.254`，例如 `0.0.1` 对应 `new_ver=1`。
+2. 选择正向完整包即可添加正向任务，反向和循环升级需要相应的反向镜像。界面显示旧版本「不限」，目标版本从镜像的 `IPMA` 头获取。
 3. 按同步终端的应用设备 ID 指定 1～16 个目标。当前未出现在鉴权列表中的 ID 也可手动填写，由网关唤醒后确认。
 4. 启动本地 HTTP Range 服务或发布完整 BIN，然后执行升级队列。以本次任务会话的 `cmd=9` 最终状态确认结果。
 
 ## 完整包的版本字段
 
-IPM 网关和 MCU 整包可在旧版本未知时入队。工具保留文件、目标和会话校验，省略队列前序版本匹配与独立升级后版本复查。当前网关协议仍要求 `old_ver`、`new_ver` 是两个不同的 1～254 整数。网关自身升级使用查询到的当前版本，MCU 使用反向包版本或手动填写的实装版本。
+MCU 整包请求使用 `old_ver=0` 表示不限起始版本。`new_ver` 取 APP 镜像头的非零 16 位整数，按主版本 4 位、次版本 4 位、修订号 8 位编码。网关和同步端自身的升级版本仍为 1 字节，取值为 1～254。网关自身升级使用查询到的当前版本，同步差分包使用清单中的源版本。
+
+| MCU 目标版本 | 镜像头版本值 | MQTT 请求中的 `new_ver` |
+|---|---|---|
+| 0.0.1 | `0x0001` | 1 |
+| 1.0.0 | `0x1000` | 4096 |
+| 1.0.1 | `0x1001` | 4097 |
+
+网关、WIoTa 同步端和 MCU APP 均需支持 `old_ver=0`。发送 `1.0.1` 等版本时，三端还需完整传递和校验 16 位 MCU 目标版本。若网关仍以单字节解析 MCU 请求，可能拒绝任务。将 `4097` 截断为 `1` 会与 `0.0.1` 混淆，导致镜像校验失败。
+
+MCU 循环升级交替发送正向、反向完整包。每次请求均使用 `old_ver=0`，`new_ver` 分别取对应镜像中的目标版本。每次升级收到所属会话的最终成功状态后才执行下一次。
 
 工具原样导入和发布完整 BIN，在包目录自动生成项目和哈希记录。实际下载长度及 MD5、SHA-256、CRC32 均对应完整文件。OTA 安装 APP，UBoot 通过烧录器安装或更新。
 
@@ -62,11 +72,11 @@ MCU 达到 100%、READY、COMMIT、BOOT_VERIFY 或收到 cmd=6 提示均不直�
 
 ## 验证及实板准备
 
-工具回归使用网关和 WIoTa 的 v0.1 / v0.2 以及 MCU 的 v0.0.1 / v0.0.2 固件验证识别、导入和循环任务。实板联调时，先用烧录器安装对应布局的 MCU 基线，再发布目标完整 BIN。长度和哈希以同批次固件版本对清单为准。业务 UART 为 115200 8N1，H3 日志为 460800 8N1。
+工具回归覆盖 MCU 的 v0.0.1 / v0.0.2 和 v1.0.0 / v1.0.1 两组版本。可用 `IPM_MCU_VERSION16_PAIR_DIR` 指定包含 `ipm_mcu_v1.0.0_*.bin` 和 `ipm_mcu_v1.0.1_*.bin` 各一份的目录，未指定时使用测试镜像。实板联调时，先用烧录器安装对应布局的 MCU 基线，再发布目标完整 BIN。长度和哈希以同批次固件版本对清单为准。业务 UART 为 115200 8N1，H3 日志为 460800 8N1。
 
 ```powershell
 dotnet build OtaTool.sln -c Release --no-restore
-$env:IPM_OTA_PAIR_DIR = 'D:\code\position_monitor\bin\ota'
+$env:IPM_MCU_VERSION16_PAIR_DIR = 'D:\code\position_monitor\bin\ota\mcu_app'
 dotnet run --project tests/OtaTool.Core.SmokeTests -c Release --no-build
 dotnet run --project tests/OtaTool.App.SmokeTests -c Release --no-build
 dotnet run --project tests/OtaTool.Update.Tests -c Release --no-build

@@ -97,6 +97,20 @@ public sealed record OtaTaskValidationResult(bool IsValid, string Message)
 
 public static class OtaTaskValidator
 {
+    // MCU 全包的版本为 4/4/8 位编码。其他设备保留单字节版本，0 和 255 不可用。
+    internal static bool AreVersionsInRange(bool isMcuFullImage, ushort oldVersion, ushort newVersion) =>
+        isMcuFullImage
+            ? newVersion > 0
+            : oldVersion is >= 1 and <= 254 && newVersion is >= 1 and <= 254;
+
+    internal static bool TryGetVersions(OtaTask task, out ushort oldVersion, out ushort newVersion)
+    {
+        newVersion = 0;
+        return ushort.TryParse(task.OldVersion, out oldVersion) &&
+               ushort.TryParse(task.NewVersion, out newVersion) &&
+               AreVersionsInRange(IpmProtocolProfile.IsMcuFullImage(task), oldVersion, newVersion);
+    }
+
     public static OtaTaskValidationResult Validate(OtaTask task, IOtaProtocolProfile profile)
     {
         if (OtaProtocolProfiles.ValidateIpmContract(task) is { } contractError)
@@ -111,10 +125,11 @@ public static class OtaTaskValidator
             return OtaTaskValidationResult.Failure($"{profile.Mode} 模式不支持 {task.DeviceType} 升级。");
         }
 
-        if (!byte.TryParse(task.OldVersion, out var oldVersion) || oldVersion is < 1 or > 254 ||
-            !byte.TryParse(task.NewVersion, out var newVersion) || newVersion is < 1 or > 254)
+        if (!TryGetVersions(task, out var oldVersion, out var newVersion))
         {
-            return OtaTaskValidationResult.Failure("必须填写旧版本和新版本。");
+            return OtaTaskValidationResult.Failure(IpmProtocolProfile.IsMcuFullImage(task)
+                ? "MCU 全包的目标版本必须为非零的 16 位版本。"
+                : "旧版本和新版本必须为 1～254 的整数。");
         }
 
         if (oldVersion == newVersion)

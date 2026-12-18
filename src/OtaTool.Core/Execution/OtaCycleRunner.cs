@@ -1,4 +1,5 @@
 using OtaTool.Core.Models;
+using OtaTool.Core.Protocols;
 
 namespace OtaTool.Core.Execution;
 
@@ -75,7 +76,7 @@ public sealed class OtaCycleRunner
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(launcher);
         if (definition.Rounds <= 0) return new OtaTaskResult(OtaTaskState.Failed, "循环轮数必须大于 0。", DateTimeOffset.Now);
-        if (!AreOppositeVersions(definition.ForwardTask, definition.ReverseTask)) return new OtaTaskResult(OtaTaskState.Failed, "循环升级的两个方向必须为 V1→V2 和 V2→V1。", DateTimeOffset.Now);
+        if (!HasValidCycleVersions(definition.ForwardTask, definition.ReverseTask)) return new OtaTaskResult(OtaTaskState.Failed, "循环升级的两个方向必须为 V1→V2 和 V2→V1。", DateTimeOffset.Now);
         var intervalError = definition.Interval?.Validate();
         if (intervalError is not null) return new OtaTaskResult(OtaTaskState.Failed, intervalError, DateTimeOffset.Now);
 
@@ -127,9 +128,19 @@ public sealed class OtaCycleRunner
         };
     }
 
-    private static bool AreOppositeVersions(OtaTask forward, OtaTask reverse)
-        => forward.OldVersion.Equals(reverse.NewVersion, StringComparison.OrdinalIgnoreCase)
-           && forward.NewVersion.Equals(reverse.OldVersion, StringComparison.OrdinalIgnoreCase);
+    private static bool HasValidCycleVersions(OtaTask forward, OtaTask reverse)
+    {
+        // 正反向完整包分别指定自己的目标版本，不依赖当前 MCU 版本。
+        if (IpmProtocolProfile.IsMcuFullImage(forward) && IpmProtocolProfile.IsMcuFullImage(reverse) &&
+            OtaTaskValidator.TryGetVersions(forward, out var forwardSource, out _) &&
+            OtaTaskValidator.TryGetVersions(reverse, out var reverseSource, out _) &&
+            forwardSource == IpmProtocolProfile.AnyMcuSourceVersion &&
+            reverseSource == IpmProtocolProfile.AnyMcuSourceVersion)
+            return true;
+
+        return forward.OldVersion.Equals(reverse.NewVersion, StringComparison.OrdinalIgnoreCase)
+               && forward.NewVersion.Equals(reverse.OldVersion, StringComparison.OrdinalIgnoreCase);
+    }
 
     private async Task WaitBeforeNextStepAsync(
         OtaCycleIntervalOptions? options,
